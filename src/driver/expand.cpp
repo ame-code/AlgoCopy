@@ -275,6 +275,8 @@ void ExpandConsumer::HandleTranslationUnit(ASTContext& ctx) {
   in.includes = &rec_->includes();
   in.masks = &rec_->masks();
   in.valid = &valid.decls();
+  in.pendingSpecializations = &valid.pendingSpecializations();
+  in.keptSpecializations = &valid.keptSpecializations();
   in.preentered = action_.preentered();
   in.prefix_end_offset = action_.preenteredPrefix();
   const FileID main_fid = sm.getMainFileID();

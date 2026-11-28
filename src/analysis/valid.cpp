@@ -1,8 +1,12 @@
 #include "analysis/valid.h"
 
 #include <clang/AST/Attr.h>
-#include <llvm/ADT/StringRef.h>
 #include <clang/AST/DeclCXX.h>
+#include <clang/AST/DeclTemplate.h>
+#include <clang/AST/TemplateBase.h>
+#include <llvm/ADT/StringRef.h>
+
+#include <vector>
 
 #include "analysis/family.h"
 
@@ -38,6 +42,28 @@ bool isTemplateFamilyMember(const TagDecl* tag) {
   return false;
 }
 
+// 收集一个模板实参所「适配」的声明：实参里的类型、模板与声明。
+void collectAdaptedDecls(const TemplateArgument& arg, std::vector<const Decl*>& out) {
+  switch (arg.getKind()) {
+    case TemplateArgument::Type:
+      collectTypeDecls(arg.getAsType(), out);
+      return;
+    case TemplateArgument::Declaration:
+      if (const Decl* d = arg.getAsDecl()) out.push_back(d);
+      return;
+    case TemplateArgument::Template:
+    case TemplateArgument::TemplateExpansion:
+      if (const TemplateDecl* td = arg.getAsTemplateOrTemplatePattern().getAsTemplateDecl())
+        out.push_back(td);
+      return;
+    case TemplateArgument::Pack:
+      for (const TemplateArgument& inner : arg.pack_elements()) collectAdaptedDecls(inner, out);
+      return;
+    default:
+      return;
+  }
+}
+
 }  // namespace
 
 void ValidSet::addRoots() { collectRoots(tu_); }
@@ -56,14 +82,18 @@ void ValidSet::collectRoots(DeclContext* dc) {
     }
     if (!isUserDecl(d)) continue;
     if (auto* tag = dyn_cast<TagDecl>(d)) {
-      // Template families are judged as a unit: a family stays only when one of
-      // its members is referenced, so user specializations are not roots. The
-      // exception is a user-written specialization of a library template, such
-      // as `std::formatter<Point>`: its family lives in a system header and is
-      // never referenced by user code, so the specialization must root itself.
+      // 模板家族按整体判定：家族中任一成员被引用才整体保留，所以用户特化本身不是根。
+      // 唯一例外是用户为库模板写的特化（家族根位于系统头，例如
+      // `std::formatter<Point>`）：那个家族根永远不会被用户代码引用，只能由特化自己
+      // 争取存活。但不能无条件把它当成根——否则特化会把它所适配的类型（例如没人使用的
+      // `reed::tuple`）一并强行留在输出里。这里先登记，等闭包算出适配类型是否存活
+      // 后再逐个判定（见 run()）。
       if (isTemplateFamilyMember(tag)) {
         const Decl* root = familyRoot(tag);
-        if (root != nullptr && !isUserDecl(root)) push(tag);
+        if (root != nullptr && !isUserDecl(root)) {
+          if (const auto* spec = dyn_cast<ClassTemplateSpecializationDecl>(tag))
+            pending_.insert(spec->getCanonicalDecl());
+        }
         continue;
       }
       if (tag->isCompleteDefinition()) push(tag);
@@ -107,6 +137,33 @@ void ValidSet::push(const Decl* d) {
   if (const Decl* parent = enclosingRecord(d)) push(parent);
 }
 
+void ValidSet::drain() {
+  while (!work_.empty()) {
+    const Decl* d = work_.back();
+    work_.pop_back();
+    const auto it = edges_.find(d);
+    if (it == edges_.end()) continue;
+    for (const Decl* next : it->second) push(next);
+  }
+}
+
+// 特化所适配的用户声明是否真的存活。只有适配的东西被保留时，这个特化才有存在意义；
+// 否则它只是「为一个没人用的类型写的适配器」，应当随该类型一起裁掉。
+bool ValidSet::adaptsLiveDecl(const ClassTemplateSpecializationDecl* spec) const {
+  if (!spec) return false;
+  std::vector<const Decl*> adapted;
+  for (const TemplateArgument& arg : spec->getTemplateArgs().asArray())
+    collectAdaptedDecls(arg, adapted);
+  // 实参里没有任何声明（例如只针对内建类型写的特化）时无法用存活与否判断，按保守处理保留。
+  if (adapted.empty()) return true;
+  for (const Decl* d : adapted) {
+    if (!d) continue;
+    if (const Decl* root = familyRoot(d))
+      if (valid_.count(root) != 0) return true;
+  }
+  return false;
+}
+
 void ValidSet::run() {
   if (!tu_) return;
   for (Decl* d : tu_->decls()) {
@@ -114,12 +171,27 @@ void ValidSet::run() {
     if (fd && fd->isMain()) push(fd);
   }
   addRoots();
-  while (!work_.empty()) {
-    const Decl* d = work_.back();
-    work_.pop_back();
-    const auto it = edges_.find(d);
-    if (it == edges_.end()) continue;
-    for (const Decl* next : it->second) push(next);
+  drain();
+  // 用户为库模板写的特化逐个判定：保留时以其家族根为节点接入闭包（引用边都挂在家族根
+  // 名下），闭包可能因此让更多声明存活，所以要迭代到不动点。
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (const Decl* decl : pending_) {
+      const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(decl);
+      if (spec == nullptr) continue;
+      const Decl* canon = spec->getCanonicalDecl();
+      if (specs_.count(canon) != 0) continue;
+      const Decl* root = familyRoot(spec);
+      // 用户代码直接引用了这个库模板家族（例如显式写出了 std::tuple_size<...>）：家族已经
+      // 存活，特化作为家族成员理应一起输出。
+      const bool familyLive = root != nullptr && valid_.count(root) != 0;
+      if (!familyLive && !adaptsLiveDecl(spec)) continue;
+      specs_.insert(canon);
+      push(root);
+      drain();
+      changed = true;
+    }
   }
 }
 

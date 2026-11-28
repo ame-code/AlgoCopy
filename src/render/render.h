@@ -23,6 +23,10 @@ struct RenderInput {
   const std::vector<IncludeRecord>* includes = nullptr;
   const std::vector<MaskRange>* masks = nullptr;
   const std::set<const clang::Decl*>* valid = nullptr;
+  // 用户为库模板写的特化（如 std::formatter<Point>）：它们的家族根位于系统头，是否输出
+  // 要按特化逐个判断——pending 中的候选只在 kept 里时才输出。为空表示不做该过滤。
+  const std::set<const clang::Decl*>* pendingSpecializations = nullptr;
+  const std::set<const clang::Decl*>* keptSpecializations = nullptr;
   // Headers the precompiled prefix already opened before this file.
   const std::vector<std::string>* preentered = nullptr;
   // Byte length of the leading system includes the cached prefix covers; 0 when

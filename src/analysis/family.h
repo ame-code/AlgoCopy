@@ -3,6 +3,8 @@
 #include <clang/AST/Decl.h>
 #include <clang/AST/DeclCXX.h>
 #include <clang/AST/DeclTemplate.h>
+#include <clang/AST/Type.h>
+#include <vector>
 
 namespace algocopy {
 
@@ -34,6 +36,43 @@ inline const clang::Decl* familyRoot(const clang::Decl* d) {
       return tmpl->getTemplatedDecl()->getCanonicalDecl();
   }
   return d->getCanonicalDecl();
+}
+
+// 一个书写出来的类型所提及的全部声明：typedef/record/enum 语法糖、模板实参，以及
+// 函数类型的各个组成部分。depth 限制递归深度，避免病态类型导致栈溢出。
+inline void collectTypeDecls(clang::QualType type, std::vector<const clang::Decl*>& out,
+                             int depth = 0) {
+  if (type.isNull() || depth > 12) return;
+  const clang::Type* ty = type.getTypePtrOrNull();
+  if (ty == nullptr) return;
+  if (const auto* tt = ty->getAs<clang::TypedefType>()) out.push_back(tt->getDecl());
+  if (const auto* rt = ty->getAs<clang::RecordType>()) out.push_back(rt->getDecl());
+  if (const auto* et = ty->getAs<clang::EnumType>()) out.push_back(et->getDecl());
+  if (const auto* at = ty->getAs<clang::AutoType>()) {
+    if (!at->getDeducedType().isNull()) collectTypeDecls(at->getDeducedType(), out, depth + 1);
+  }
+  if (const auto* dt = ty->getAs<clang::DeducedTemplateSpecializationType>()) {
+    if (const auto* td = dt->getTemplateName().getAsTemplateDecl()) out.push_back(td);
+    collectTypeDecls(dt->getDeducedType(), out, depth + 1);
+  }
+  if (const auto* ft = ty->getAs<clang::FunctionProtoType>()) {
+    collectTypeDecls(ft->getReturnType(), out, depth + 1);
+    for (clang::QualType p : ft->param_types()) collectTypeDecls(p, out, depth + 1);
+  }
+  if (const auto* pt = ty->getAs<clang::ParenType>()) collectTypeDecls(pt->getInnerType(), out, depth + 1);
+  if (const auto* at = ty->getAs<clang::AttributedType>())
+    collectTypeDecls(at->getModifiedType(), out, depth + 1);
+  if (const auto* tst = ty->getAs<clang::TemplateSpecializationType>()) {
+    if (const clang::TemplateDecl* td = tst->getTemplateName().getAsTemplateDecl()) out.push_back(td);
+    for (const clang::TemplateArgument& arg : tst->template_arguments()) {
+      if (arg.getKind() == clang::TemplateArgument::Type) {
+        collectTypeDecls(arg.getAsType(), out, depth + 1);
+      } else if (arg.getKind() == clang::TemplateArgument::Template) {
+        if (const clang::TemplateDecl* atd = arg.getAsTemplate().getAsTemplateDecl())
+          out.push_back(atd);
+      }
+    }
+  }
 }
 
 // The "template <...>" keyword of a template declaration, when it has one.

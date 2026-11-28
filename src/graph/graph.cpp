@@ -101,48 +101,11 @@ bool GraphVisitor::traverseContents(Decl* d) {
   }
   return traverseContents(inner);
 }
-namespace {
-
-// Every declaration mentioned by a written type: TypedefType/RecordType/EnumType
-// sugar, template arguments and the pieces of a function type.
-void collectTypeDecls(QualType type, std::vector<const Decl*>& out, int depth) {
-  if (type.isNull() || depth > 12) return;
-  const Type* ty = type.getTypePtrOrNull();
-  if (ty == nullptr) return;
-  if (const auto* tt = ty->getAs<TypedefType>()) out.push_back(tt->getDecl());
-  if (const auto* rt = ty->getAs<RecordType>()) out.push_back(rt->getDecl());
-  if (const auto* et = ty->getAs<EnumType>()) out.push_back(et->getDecl());
-  if (const auto* at = ty->getAs<AutoType>()) {
-    if (!at->getDeducedType().isNull()) collectTypeDecls(at->getDeducedType(), out, depth + 1);
-  }
-  if (const auto* dt = ty->getAs<DeducedTemplateSpecializationType>()) {
-    if (const auto* td = dt->getTemplateName().getAsTemplateDecl()) out.push_back(td);
-    collectTypeDecls(dt->getDeducedType(), out, depth + 1);
-  }
-  if (const auto* ft = ty->getAs<FunctionProtoType>()) {
-    collectTypeDecls(ft->getReturnType(), out, depth + 1);
-    for (QualType p : ft->param_types()) collectTypeDecls(p, out, depth + 1);
-  }
-  if (const auto* pt = ty->getAs<ParenType>()) collectTypeDecls(pt->getInnerType(), out, depth + 1);
-  if (const auto* at = ty->getAs<AttributedType>()) collectTypeDecls(at->getModifiedType(), out, depth + 1);
-  if (const auto* tst = ty->getAs<TemplateSpecializationType>()) {
-    if (const TemplateDecl* td = tst->getTemplateName().getAsTemplateDecl()) out.push_back(td);
-    for (const TemplateArgument& arg : tst->template_arguments()) {
-      if (arg.getKind() == TemplateArgument::Type) {
-        collectTypeDecls(arg.getAsType(), out, depth + 1);
-      } else if (arg.getKind() == TemplateArgument::Template) {
-        if (const TemplateDecl* atd = arg.getAsTemplate().getAsTemplateDecl()) out.push_back(atd);
-      }
-    }
-  }
-}
-
-}  // namespace
-
 bool GraphVisitor::TraverseTypeLoc(TypeLoc loc, bool traverseQualifier) {
   if (!loc.isNull()) {
     std::vector<const Decl*> decls;
-    collectTypeDecls(loc.getType(), decls, 0);
+    // 复用 analysis/family.h 里的共享实现，避免同名函数重载歧义。
+    collectTypeDecls(loc.getType(), decls);
     for (const Decl* d : decls) addEdge(owner_, d);
   }
   return RecursiveASTVisitor::TraverseTypeLoc(loc, traverseQualifier);

@@ -214,6 +214,15 @@ bool Renderer::isEmittable(const Decl* d) const {
   if (!d || d->isImplicit()) return false;
   const Decl* root = familyRoot(d);
   if (!root || !in_.valid->count(root)) return false;
+  // 用户给库模板写的特化共享同一个（系统头里的）家族根，所以「家族根存活」不足以说明
+  // 这个特化本身被用到：还要看它是否在保留名单里，否则同一个家族里没人用的特化会被
+  // 顺带输出，并把它所适配的类型一起留在结果里。
+  if (in_.pendingSpecializations != nullptr &&
+      in_.pendingSpecializations->count(d->getCanonicalDecl()) != 0) {
+    if (in_.keptSpecializations == nullptr ||
+        in_.keptSpecializations->count(d->getCanonicalDecl()) == 0)
+      return false;
+  }
   const SourceLocation loc = in_.sm->getExpansionLoc(d->getBeginLoc());
   if (loc.isInvalid()) return false;
   if (in_.sm->isInSystemHeader(loc) || in_.sm->isWrittenInScratchSpace(loc)) return false;

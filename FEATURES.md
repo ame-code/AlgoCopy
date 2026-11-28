@@ -26,7 +26,8 @@
 
 - 边来源：`DeclRefExpr`、`MemberExpr`、`CallExpr` 的被调函数、`CXXConstructExpr`、类型转换、类型声明引用、父声明与模板主模板。
 - 语义根：类/结构/联合/枚举定义、有副作用的全局对象（非 constexpr 初始化或延迟初始化）、`[[maybe_unused]]` 与 `constructor`/`destructor` 属性函数。
-- 模板家族不是无条件语义根：家族整体按引用判定（任一成员被引用 → 全族保留；无引用 → 全族移除）；被保留成员会连带保留其外层类，避免 `Box<char>::value()` 存活而 `Box` 被删。用户代码里对标准库模板的特化（如 `std::formatter<Point>`）始终保留。
+- 模板家族不是无条件语义根：家族整体按引用判定（任一成员被引用 → 全族保留；无引用 → 全族移除）；被保留成员会连带保留其外层类，避免 `Box<char>::value()` 存活而 `Box` 被删。
+- 用户为库模板写的特化（家族根在系统头，如 `std::formatter<Point>`、`std::tuple_size<reed::tuple<Ts...>>`）不自动成根：只有当它适配的用户类型/模板已被其它引用保留时才输出，否则随之裁掉。特化与它适配的类型互相牵连，无条件保留会把没人使用的类型（如只被适配器提到的 `reed::tuple`）钉在输出里。
 - 保守保留：所有类成员、`extern "C"` 块内符号、用户定义的 `std::formatter<T>` 特化（当用到 `std::format`/`print`/`println` 时）。
 
 ## 4. 条件编译
