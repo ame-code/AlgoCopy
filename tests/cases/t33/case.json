@@ -1,0 +1,13 @@
+{
+  "std": "c++17",
+  "countOf": [
+    {
+      "text": "#include <bits/stdc++.h>",
+      "count": 1
+    },
+    {
+      "text": "#include <vector>",
+      "count": 1
+    }
+  ]
+}

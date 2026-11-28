@@ -1,0 +1,9 @@
+{
+  "std": "c++23",
+  "mustContain": [
+    "using index_t",
+    "concept supported",
+    "using reed::tuple",
+    "tuple_size<reed::tuple"
+  ]
+}

@@ -1,0 +1,73 @@
+# AlgoCopy 功能与行为说明
+
+## 1. 为什么不用「把 `#include` 文本粘进去」
+
+朴素拼接会在四类情况下出错，AlgoCopy 用真实 C++ 前端（Clang LibTooling）逐个解决：
+
+| 情况 | 朴素拼接 | AlgoCopy |
+| --- | --- | --- |
+| 头文件被多次包含（菱形包含、循环包含） | 重复定义 | 按绝对路径去重，守卫/`#pragma once` 生效 |
+| 条件编译依赖本地宏 | 编译不过或语义变化 | 按假定宏集（默认只有 `ONLINE_JUDGE`）求值后只留启用分支 |
+| 条件依赖平台宏（`__linux__`、`_WIN32`…） | 与 OJ 取值不一致，留下错分支 | stderr 输出 `warning: condition tests '__linux__' …`，用 `-D/-U` 对齐或 `--keep-conditions` |
+| 未使用的函数/变量/宏 | 体积膨胀 | 按 AST 引用裁剪 |
+| 标准库头 | 被错误展开 | 保留原 `#include` 行 |
+
+## 2. 展开后的文本长什么样
+
+- 顺序即原展开顺序：用户头文件内容出现在其 `#include` 行位置（去重后仅首次），系统头保持原行。
+- `#pragma once` 与头文件守卫宏被移除；其余被引用的 `#define` 按原文（含续行、注释）保留。
+- 被裁剪的声明整段消失；保留的声明保持原文排版与注释。
+- 命名空间与 `extern "C"` 外壳在成员被全部裁剪时会一并去掉，不再留下空块。
+- 输出以单个换行结尾，行尾统一为 `\n`。
+
+## 3. 裁剪的判定依据
+
+从 `main`（以及若干语义根）出发，沿 AST 引用边做可达性分析：
+
+- 边来源：`DeclRefExpr`、`MemberExpr`、`CallExpr` 的被调函数、`CXXConstructExpr`、类型转换、类型声明引用、父声明与模板主模板。
+- 语义根：类/结构/联合/枚举定义、有副作用的全局对象（非 constexpr 初始化或延迟初始化）、`[[maybe_unused]]` 与 `constructor`/`destructor` 属性函数。
+- 模板家族不是无条件语义根：家族整体按引用判定（任一成员被引用 → 全族保留；无引用 → 全族移除）；被保留成员会连带保留其外层类，避免 `Box<char>::value()` 存活而 `Box` 被删。用户代码里对标准库模板的特化（如 `std::formatter<Point>`）始终保留。
+- 保守保留：所有类成员、`extern "C"` 块内符号、用户定义的 `std::formatter<T>` 特化（当用到 `std::format`/`print`/`println` 时）。
+
+## 4. 条件编译
+
+默认按「OJ 上只有 `ONLINE_JUDGE`」的假设求值：
+
+```cpp
+#ifdef LOCAL
+void dump() { /* 不会被保留 */ }
+#endif
+```
+
+指令本身也会被移除，包括函数体内部的：
+
+```cpp
+int main() {
+#ifdef LOCAL
+  dump_state();   // 这一整块连同 #ifdef/#endif 一起消失
+#endif
+  solve();
+}
+```
+
+需要保留所有分支时加 `--keep-conditions`（此时只做 include 拼接，不做裁剪）。多套宏集可多次运行：
+
+```bash
+algocopy main.cpp -DONLINE_JUDGE -o oj.cpp
+algocopy main.cpp -DLOCAL -DDEBUG -o local.cpp
+```
+
+## 5. 失败模式（都不产生输出文件）
+
+| 退出码 | 含义 | 例子 |
+| --- | --- | --- |
+| 2 | 命令行参数错误 | `invalid --std value: c++11 (expected c++17, c++20 or c++23)` |
+| 1 | 解析/包含失败 | `a.cpp:1:10: error: 'nope.h' file not found`；`a.h:2:10: error: include cycle detected (unbounded expansion): a.h -> b.h -> a.h` |
+
+## 6. 已知边界
+
+- 语法级分析而非完整语义：仅通过重载决议或 ADL 才可见的函数可能被误判未使用（已用保守策略降低概率）。
+- `--keep-conditions` 不裁剪任何代码。
+- 平台宏警告只提示、不自动改判：判定仍按解析时的目标平台执行。
+- 重复出现的同一个标准库头（如主文件与用户头都写 `#include <vector>`）只保留一行；`<cassert>` 例外。
+- 输出不包含 `#line` 指令，因此展开后行号与原始文件不同（对 OJ 提交无影响）。

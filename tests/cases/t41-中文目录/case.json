@@ -1,0 +1,9 @@
+{
+  "std": "c++17",
+  "mustContain": [
+    "int square"
+  ],
+  "mustNotContain": [
+    "never_called"
+  ]
+}

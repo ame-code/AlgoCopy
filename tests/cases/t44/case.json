@@ -1,0 +1,7 @@
+{
+  "std": "c++20",
+  "mustContain": [
+    "namespace ranges = std::ranges;",
+    "namespace views = std::views;"
+  ]
+}

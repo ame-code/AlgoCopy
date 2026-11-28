@@ -1,0 +1,10 @@
+build/
+build-*/
+third_party/build/
+third_party/dist/
+tests/out/
+node_modules/
+*.user
+dist/
+.spike/
+*.obj

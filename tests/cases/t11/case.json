@@ -1,0 +1,6 @@
+{
+  "std": "c++17",
+  "defines": [
+    "ONLINE_JUDGE"
+  ]
+}

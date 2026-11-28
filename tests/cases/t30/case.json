@@ -1,0 +1,9 @@
+{
+  "std": "c++17",
+  "countOf": [
+    {
+      "text": "inline int thing_value()",
+      "count": 1
+    }
+  ]
+}

@@ -1,0 +1,555 @@
+#include "render/render.h"
+
+#include <clang/AST/ASTContext.h>
+#include <clang/AST/DeclCXX.h>
+#include <clang/AST/DeclTemplate.h>
+#include <clang/Basic/SourceManager.h>
+#include <clang/Lex/Lexer.h>
+#include <llvm/ADT/StringRef.h>
+
+#include "analysis/family.h"
+#include "preproc/guards.h"
+#include "vfs/filebytes.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace algocopy {
+
+using namespace clang;
+
+namespace {
+
+constexpr char kLF = static_cast<char>(0x0A);
+constexpr char kTab = static_cast<char>(0x09);
+constexpr char kSpace = static_cast<char>(0x20);
+
+struct Piece {
+  unsigned offset = 0;
+  unsigned child = 0;
+  std::string text;
+  bool block = false;  // keep a blank line before this piece
+  // Set for system #include lines: identical repeats are collapsed at emit time.
+  std::string dedupe_key;
+};
+
+
+// Output is always LF-terminated: pieces keep the EOL of the source they came
+// from, and the Windows CRT would otherwise turn every LF in a CRLF file into
+// CRLF again (yielding a blank line after each line).  Callers may write the
+// result in binary mode.
+std::string normalizeEol(std::string text) {
+  std::string out;
+  out.reserve(text.size());
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char ch = text[i];
+    if (ch == 0x0D) {
+      if (i + 1 < text.size() && text[i + 1] == 0x0A) ++i;
+      out.push_back(kLF);
+    } else {
+      out.push_back(ch);
+    }
+  }
+  return out;
+}
+
+bool isBlank(char c) { return c == kSpace || c == kTab || c == kLF || c == 0x0D; }
+
+bool isPragmaLine(const std::string& text) {
+  size_t i = 0;
+  while (i < text.size() && (text[i] == kSpace || text[i] == kTab)) ++i;
+  if (i >= text.size() || text[i] != 0x23) return false;
+  ++i;
+  while (i < text.size() && (text[i] == kSpace || text[i] == kTab)) ++i;
+  return text.compare(i, 6, "pragma") == 0;
+}
+
+// Builds the text of [begin, end) with discarded preprocessor regions cut out.
+std::string sliceMasked(const llvm::StringRef buf, unsigned begin, unsigned end,
+                        const std::vector<std::pair<unsigned, unsigned>>& cuts) {
+  if (cuts.empty() || end <= begin) return buf.substr(begin, end - begin).str();
+  std::string out;
+  unsigned cursor = begin;
+  for (const auto& cut : cuts) {
+    if (cut.second <= cursor) continue;
+    if (cut.first >= end) break;
+    if (cut.first > cursor) {
+      const unsigned stop = std::min(cut.first, end);
+      out.append(buf.data() + cursor, stop - cursor);
+    }
+    if (cut.second > cursor) cursor = std::min(cut.second, end);
+    if (cursor >= end) break;
+  }
+  if (cursor < end) out.append(buf.data() + cursor, end - cursor);
+  return out;
+}
+
+std::string trimRight(std::string s) {
+  while (!s.empty() && isBlank(s.back())) s.pop_back();
+  return s;
+}
+
+// A declaration cut out of an expression context (a record used as a
+// parameter type, say) has no terminator; add the missing one.
+std::string finishDecl(std::string text) {
+  text = trimRight(std::move(text));
+  if (text.empty()) return text;
+  const char last = text.back();
+  if (last != 0x3B && last != 0x7D) text.push_back(0x3B);
+  return text;
+}
+
+namespace {
+
+bool isIdentStart(char ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == 36;
+}
+
+bool isIdentChar(char ch) {
+  return isIdentStart(ch) || (ch >= '0' && ch <= '9');
+}
+
+// Collects the identifiers that appear in real code, skipping comments and
+// string/character literals (their contents never expand as macros).
+void scanIdents(const std::string& text, std::set<std::string>& out) {
+  size_t i = 0;
+  while (i < text.size()) {
+    const char ch = text[i];
+    if (ch == '/' && i + 1 < text.size() && text[i + 1] == '/') {
+      while (i < text.size() && text[i] != kLF) ++i;
+      continue;
+    }
+    if (ch == '/' && i + 1 < text.size() && text[i + 1] == '*') {
+      i += 2;
+      while (i + 1 < text.size() && !(text[i] == '*' && text[i + 1] == '/')) ++i;
+      i = i + 2 < text.size() ? i + 2 : text.size();
+      continue;
+    }
+    if (ch == 34 || ch == 39) {
+      const char quote = ch;
+      ++i;
+      while (i < text.size() && text[i] != quote) {
+        if (text[i] == 92) ++i;
+        ++i;
+      }
+      ++i;
+      continue;
+    }
+    if (isIdentStart(ch)) {
+      const size_t begin = i;
+      while (i < text.size() && isIdentChar(text[i])) ++i;
+      out.insert(text.substr(begin, i - begin));
+      continue;
+    }
+    ++i;
+  }
+}
+
+}  // namespace
+
+class Renderer {
+ public:
+  explicit Renderer(const RenderInput& in) : in_(in) {
+    if (in_.masks == nullptr) return;
+    std::map<unsigned, std::vector<std::pair<unsigned, unsigned>>> raw;
+    for (const MaskRange& m : *in_.masks) raw[m.fid].push_back({m.begin, m.end});
+    for (auto& entry : raw) {
+      auto& list = entry.second;
+      std::sort(list.begin(), list.end());
+      std::vector<std::pair<unsigned, unsigned>> merged;
+      for (const auto& r : list) {
+        if (!merged.empty() && r.first <= merged.back().second) {
+          merged.back().second = std::max(merged.back().second, r.second);
+        } else {
+          merged.push_back(r);
+        }
+      }
+      masks_[entry.first] = std::move(merged);
+    }
+  }
+
+  std::string run();
+
+ private:
+  using Pieces = std::vector<Piece>;
+
+  void addPiece(unsigned fid, const Piece& piece);
+  void collect(DeclContext* dc);
+  void collectUsings();
+  bool isEmittable(const Decl* d) const;
+  bool declText(const Decl* d, Piece& out,
+                SourceLocation begin_override = SourceLocation()) const;
+  bool containerBraces(const Decl* d, Piece& open, Piece& close) const;
+  unsigned fidOf(SourceLocation loc) const;
+  bool namespaceKept(const NamespaceDecl* ns) const;
+  bool targetKept(const Decl* d) const;
+  void emitFile(unsigned fid, std::string& out, int depth);
+
+  const RenderInput& in_;
+  std::map<unsigned, std::vector<std::pair<unsigned, unsigned>>> masks_;
+  std::map<unsigned, Pieces> pieces_;
+  std::set<std::string> emitted_system_;
+  std::set<std::string> seen_;
+  std::vector<std::pair<unsigned, const Decl*>> usings_;
+  std::set<std::string> expanded_;
+};
+
+void Renderer::addPiece(unsigned fid, const Piece& piece) {
+  pieces_[fid].push_back(piece);
+}
+
+unsigned Renderer::fidOf(SourceLocation loc) const {
+  const SourceLocation exp = in_.sm->getExpansionLoc(loc);
+  if (exp.isInvalid()) return 0;
+  const FileID fid = in_.sm->getFileID(exp);
+  return fid.isInvalid() ? 0 : Recorder::hashOf(fid);
+}
+
+bool Renderer::isEmittable(const Decl* d) const {
+  if (!d || d->isImplicit()) return false;
+  const Decl* root = familyRoot(d);
+  if (!root || !in_.valid->count(root)) return false;
+  const SourceLocation loc = in_.sm->getExpansionLoc(d->getBeginLoc());
+  if (loc.isInvalid()) return false;
+  if (in_.sm->isInSystemHeader(loc) || in_.sm->isWrittenInScratchSpace(loc)) return false;
+  return true;
+}
+
+bool Renderer::declText(const Decl* d, Piece& out, SourceLocation begin_override) const {
+  const SourceManager& sm = *in_.sm;
+  const SourceLocation begin =
+      sm.getExpansionLoc(begin_override.isValid() ? begin_override : d->getBeginLoc());
+  const SourceLocation end = sm.getExpansionLoc(d->getEndLoc());
+  if (begin.isInvalid() || end.isInvalid()) return false;
+  const FileID fid = sm.getFileID(begin);
+  if (fid != sm.getFileID(end)) return false;
+  const StringRef buf = sm.getBufferOrFake(fid).getBuffer();
+  const unsigned off = sm.getFileOffset(begin);
+  const SourceLocation token_end =
+      Lexer::getLocForEndOfToken(end, 0, sm, in_.ctx->getLangOpts());
+  unsigned end_off = token_end.isValid() ? sm.getFileOffset(token_end)
+                                         : sm.getFileOffset(end) + 1;
+  if (end_off > buf.size()) end_off = static_cast<unsigned>(buf.size());
+  unsigned k = end_off;
+  while (k < buf.size() && isBlank(buf[k])) ++k;
+  if (k < buf.size() && buf[k] == 0x3B) end_off = k + 1;
+  if (end_off <= off) return false;
+  out.offset = off;
+  out.child = 0;
+  const auto found = masks_.find(Recorder::hashOf(fid));
+  const std::vector<std::pair<unsigned, unsigned>> no_cuts;
+  const std::vector<std::pair<unsigned, unsigned>>& cuts =
+      found == masks_.end() ? no_cuts : found->second;
+  out.text = finishDecl(sliceMasked(buf, off, end_off, cuts));
+  out.block = true;
+  return true;
+}
+
+bool Renderer::containerBraces(const Decl* d, Piece& open, Piece& close) const {
+  const SourceManager& sm = *in_.sm;
+  const SourceLocation begin = sm.getExpansionLoc(d->getBeginLoc());
+  const SourceLocation end = sm.getExpansionLoc(d->getEndLoc());
+  if (begin.isInvalid() || end.isInvalid()) return false;
+  const FileID fid = sm.getFileID(begin);
+  if (fid != sm.getFileID(end)) return false;
+  const StringRef buf = sm.getBufferOrFake(fid).getBuffer();
+  const unsigned off = sm.getFileOffset(begin);
+  const unsigned end_off = sm.getFileOffset(end);
+  unsigned i = off;
+  while (i < end_off && buf[i] != 0x7B) ++i;
+  if (i >= end_off) return false;
+  open.offset = off;
+  open.child = 0;
+  open.text = trimRight(buf.substr(off, i + 1 - off).str());
+  open.block = false;
+  close.offset = end_off;
+  close.child = 0;
+  close.text = "}";
+  close.block = false;
+  return true;
+}
+
+bool Renderer::namespaceKept(const NamespaceDecl* ns) const {
+  if (!ns) return false;
+  ns = ns->getCanonicalDecl();
+  const SourceLocation loc = in_.sm->getExpansionLoc(ns->getBeginLoc());
+  if (loc.isInvalid()) return false;
+  // 系统命名空间由保留的 #include 提供，无需在输出片段中查找。
+  if (in_.sm->isInSystemHeader(loc)) return true;
+  const unsigned fid = fidOf(loc);
+  const auto it = pieces_.find(fid);
+  if (it == pieces_.end()) return false;
+  const unsigned off = in_.sm->getFileOffset(loc);
+  for (const Piece& piece : it->second) {
+    if (piece.text.empty() || piece.text[0] == 0x7D) continue;
+    if (piece.offset > off) return true;
+  }
+  return false;
+}
+
+bool Renderer::targetKept(const Decl* d) const {
+  if (!d) return false;
+  if (const auto* ns = dyn_cast<NamespaceDecl>(d)) return namespaceKept(ns);
+  if (const auto* na = dyn_cast<NamespaceAliasDecl>(d)) return targetKept(na->getNamespace());
+  return in_.valid->count(familyRoot(d)) != 0;
+}
+
+void Renderer::collect(DeclContext* dc) {
+  for (Decl* d : dc->decls()) {
+    if (!d) continue;
+    if (auto* ns = dyn_cast<NamespaceDecl>(d)) {
+      // Namespace headers are rebuilt from the declaration instead of copied,
+      // because C++17 nested namespace definitions (namespace a::b) and
+      // inline namespaces make the source text unreliable.
+      const SourceLocation begin = in_.sm->getExpansionLoc(ns->getBeginLoc());
+      const SourceLocation end = in_.sm->getExpansionLoc(ns->getEndLoc());
+      if (begin.isInvalid() || end.isInvalid()) continue;
+      const unsigned fid = fidOf(ns->getBeginLoc());
+      if (fid == 0) continue;
+      const size_t mark = pieces_[fid].size();
+      collect(ns);
+      if (pieces_[fid].size() == mark) continue;
+      Piece open;
+      open.offset = in_.sm->getFileOffset(begin);
+      open.child = 0;
+      open.block = false;
+      if (ns->isAnonymousNamespace()) {
+        open.text = "namespace {";
+      } else {
+        open.text = ns->isInline() ? "inline namespace " : "namespace ";
+        open.text += ns->getNameAsString();
+        open.text += " {";
+      }
+      Piece close;
+      close.offset = in_.sm->getFileOffset(end);
+      close.child = 0;
+      close.block = false;
+      close.text = "}";
+      addPiece(fid, open);
+      addPiece(fid, close);
+      continue;
+    }
+    if (auto* ls = dyn_cast<LinkageSpecDecl>(d)) {
+      if (!ls->hasBraces()) {
+        if (isEmittable(d)) {
+          Piece piece;
+          if (declText(d, piece)) addPiece(fidOf(d->getBeginLoc()), piece);
+        }
+        continue;
+      }
+      const SourceLocation begin = in_.sm->getExpansionLoc(ls->getBeginLoc());
+      const SourceLocation end = in_.sm->getExpansionLoc(ls->getEndLoc());
+      if (begin.isInvalid() || end.isInvalid()) continue;
+      const unsigned fid = fidOf(ls->getBeginLoc());
+      if (fid == 0) continue;
+      const size_t mark = pieces_[fid].size();
+      collect(ls);
+      if (pieces_[fid].size() == mark) continue;
+      Piece open;
+      open.offset = in_.sm->getFileOffset(begin);
+      open.child = 0;
+      open.block = false;
+      open.text = ls->getLanguage() == LinkageSpecLanguageIDs::C ? "extern \"C\" {" : "extern \"C++\" {";
+      Piece close;
+      close.offset = in_.sm->getFileOffset(end);
+      close.child = 0;
+      close.block = false;
+      close.text = "}";
+      addPiece(fid, open);
+      addPiece(fid, close);
+      continue;
+    }
+    if (isa<UsingDirectiveDecl>(d) || isa<UsingDecl>(d) || isa<NamespaceAliasDecl>(d)) {
+      usings_.emplace_back(fidOf(d->getBeginLoc()), d);
+      continue;
+    }
+    if (!isEmittable(d)) continue;
+    Piece piece;
+    if (!declText(d, piece, templateKeywordOf(d))) continue;
+    const unsigned fid = fidOf(d->getBeginLoc());
+    if (fid == 0) continue;
+    const std::string key = std::to_string(fid) + ":" + std::to_string(piece.offset);
+    if (!seen_.insert(key).second) continue;
+    addPiece(fid, piece);
+  }
+}
+
+void Renderer::collectUsings() {
+  for (const auto& entry : usings_) {
+    const unsigned fid = entry.first;
+    const Decl* d = entry.second;
+    if (fid == 0) continue;
+    bool keep = false;
+    if (const auto* ud = dyn_cast<UsingDirectiveDecl>(d)) {
+      keep = targetKept(ud->getNominatedNamespace());
+    } else if (const auto* u = dyn_cast<UsingDecl>(d)) {
+      for (const UsingShadowDecl* shadow : u->shadows()) {
+        if (targetKept(shadow->getTargetDecl())) { keep = true; break; }
+      }
+    } else if (const auto* na = dyn_cast<NamespaceAliasDecl>(d)) {
+      keep = targetKept(na->getNamespace());
+    }
+    if (!keep) continue;
+    Piece piece;
+    if (!declText(d, piece)) continue;
+    addPiece(fid, piece);
+  }
+}
+
+void Renderer::emitFile(unsigned fid, std::string& out, int depth) {
+  if (depth > 256) return;
+  const auto it = pieces_.find(fid);
+  if (it == pieces_.end()) return;
+  Pieces& v = it->second;
+  std::stable_sort(v.begin(), v.end(),
+                   [](const Piece& a, const Piece& b) { return a.offset < b.offset; });
+  // A container brace is a piece of its own, so the first member must not get
+  // the blank line that separates ordinary top-level declarations.
+  bool after_open = false;
+  for (const Piece& piece : v) {
+    if (!piece.dedupe_key.empty() && !emitted_system_.insert(piece.dedupe_key).second) continue;
+    if (piece.child != 0) {
+      emitFile(piece.child, out, depth + 1);
+      after_open = false;
+      continue;
+    }
+    if (piece.text.empty()) continue;
+    if (!out.empty() && out.back() != kLF) out.push_back(kLF);
+    if (piece.block && !out.empty() && !after_open) out.push_back(kLF);
+    out += piece.text;
+    out.push_back(kLF);
+    after_open = piece.text.back() == 0x7B;
+  }
+}
+
+namespace {
+
+// A system header is emitted as a plain #include line, so an identical second
+// line contributes nothing (the header carries its own guard). <cassert> is
+// exempt: re-including it after changing NDEBUG is a common idiom.
+bool reIncludeSensitive(const std::string& target) {
+  const size_t slash = target.find_last_of("/\\\\");
+  const std::string name = slash == std::string::npos ? target : target.substr(slash + 1);
+  return name == "assert.h" || name == "cassert";
+}
+
+}  // namespace
+std::string Renderer::run() {
+  if (!in_.sm || !in_.macros || !in_.includes) return std::string();
+  // Every header is expanded at most once; a second include of the same file
+  // would only repeat declarations that are already present.
+  std::set<std::string> included_once;
+  // Every header the preprocessor opened, in translation-unit order: a system
+  // include line for a header that is already open is a no-op (its guard is
+  // defined), so the duplicate line can be dropped from the output.
+  std::set<std::string> entered;
+  // A cached prefix has already opened these headers, but its own include lines
+  // still have to be printed: the output must name them. So the seed is merged
+  // in lazily, right before the first include that the prefix does not cover.
+  std::set<std::string> preloaded;
+  if (in_.preentered != nullptr)
+    preloaded.insert(in_.preentered->begin(), in_.preentered->end());
+  bool preloaded_merged = preloaded.empty();
+  for (const IncludeRecord& inc : *in_.includes) {
+    Piece piece;
+    piece.offset = inc.offset;
+    if (inc.keep) {
+      piece.text = inc.text;
+    } else if (inc.child_fid != 0) {
+      piece.child = inc.child_fid;
+    }
+    // Only user files take part in the dedupe: their content is the only
+    // content that gets emitted, so a system header including <string> first
+    // must not swallow the user header's own include of <string>.
+    const std::string target = inc.child_path.empty() ? inc.target : inc.child_path;
+    const bool in_prefix = in_.prefix_end_offset != 0 && inc.fid == in_.main_fid &&
+                           inc.offset < in_.prefix_end_offset;
+    if (!preloaded_merged && !in_prefix) {
+      entered.insert(preloaded.begin(), preloaded.end());
+      preloaded_merged = true;
+    }
+    const bool entered_before = !target.empty() && entered.count(target) != 0;
+    if (inc.child_fid != 0 && !target.empty()) entered.insert(target);
+    if (inc.keep && inc.system) {
+      const std::string key = inc.target.empty() ? inc.text : inc.target;
+      if (!reIncludeSensitive(key)) {
+        // <bits/stdc++.h> pulls in <cstddef> and friends; a later explicit
+        // line for one of them is redundant, so drop it instead of printing a
+        // duplicate include.
+        if (entered_before && headerGuardOf(target).guarded()) continue;
+        piece.dedupe_key = key;
+      }
+    }
+    if (!inc.from_system && !target.empty()) {
+      const bool first = included_once.insert(target).second;
+      // A header with a guard can only be expanded once. Without a guard the
+      // preprocessor really would paste it again, so mirror that (which is also
+      // what keeps X-macro style includes working).
+      if (!first && headerGuardOf(target).guarded()) continue;
+    }
+    addPiece(inc.fid, piece);
+  }
+  collect(in_.tu);
+  collectUsings();
+
+  // A macro is kept only when its name still occurs in the emitted text;
+  // bodies feed the set, so the fixpoint keeps transitive uses.
+  std::set<std::string> needed;
+  for (const auto& entry : pieces_) {
+    for (const Piece& piece : entry.second) {
+      if (piece.child != 0) continue;
+      scanIdents(piece.text, needed);
+    }
+  }
+  const size_t count = in_.macros->size();
+  std::vector<char> kept(count, 0);
+  const auto isGuardDefine = [](const MacroRecord& m) {
+    if (!m.empty) return false;
+    const HeaderGuard guard = headerGuardOf(m.path);
+    return !guard.macro.empty() && guard.macro == m.name;
+  };
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (size_t i = 0; i < count; ++i) {
+      if (kept[i]) continue;
+      const MacroRecord& m = (*in_.macros)[i];
+      if (m.text.empty() || m.undef || isGuardDefine(m)) continue;
+      if (!needed.count(m.name)) continue;
+      kept[i] = 1;
+      changed = true;
+      scanIdents(m.text, needed);
+    }
+  }
+  std::set<std::string> defined;
+  for (size_t i = 0; i < count; ++i) {
+    const MacroRecord& m = (*in_.macros)[i];
+    const bool dropped = !kept[i] && !m.undef;
+    if (dropped) continue;
+    if (m.text.empty() || isPragmaLine(m.text) || isGuardDefine(m)) continue;
+    if (!kept[i] && !defined.count(m.name)) continue;  // #undef without its #define
+    Piece piece;
+    piece.offset = m.offset;
+    piece.text = m.text;
+    addPiece(m.fid, piece);
+    if (!m.undef) defined.insert(m.name);
+  }
+  std::string out;
+  emitFile(in_.main_fid, out, 0);
+  while (!out.empty() && isBlank(out.back())) out.pop_back();
+  if (!out.empty()) out.push_back(kLF);
+  return normalizeEol(std::move(out));
+}
+}  // namespace
+
+std::string renderTranslationUnit(const RenderInput& in) {
+  Renderer renderer(in);
+  return normalizeEol(renderer.run());
+}
+
+}  // namespace algocopy

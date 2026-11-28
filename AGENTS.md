@@ -1,0 +1,42 @@
+# AlgoCopy 项目交接
+
+AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展开为可提交到 OJ 的单文件。当前版本为 0.1.0，包含原生 CLI 和调用同一 CLI 的 VS Code 插件。需求与验收标准见 [prompt.md](prompt.md)，用户用法见 [README.md](README.md)，裁剪规则见 [FEATURES.md](FEATURES.md)。
+
+## 架构与入口
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/driver/` | 参数、文件和 stdin/stdout、ClangTool 调用、诊断与 PCH 缓存 |
+| `src/preproc/` | 用 Clang PPCallbacks 记录 include、宏和条件区间，识别头文件守卫与包含环 |
+| `src/graph/`、`src/analysis/` | 收集 Clang AST 引用边，以 `main` 和其他必须保留的声明为起点计算可达性，统一判定模板家族 |
+| `src/render/` | 按预处理包含顺序和源文件偏移组装输出，保留依赖的宏与声明。`concat.cpp` 对应 `--keep-conditions` |
+| `src/vfs/` | 源文件内容与 Windows UTF-8 路径转换 |
+| `extensions/vscode/` | 插件命令、配置、CLI 调用、剪贴板和错误反馈 |
+| `tests/cases/`、`tests/run_tests.mjs` | 回归输入、文本断言、诊断检查与 GCC 三阶段验证 |
+
+## 当前行为
+
+- CLI 支持 `-I`、`-D`、`-U`、`--std=c++17|c++20|c++23`、`--target`、文件或 stdin 输入，以及 stdout 或 `-o` 输出。默认显式宏集为 `ONLINE_JUDGE`，支持 `--no-default-defines`。解析失败会返回非零退出码并报告文件及行号。
+- 用户头文件按包含顺序内联。守卫和 `#pragma once` 防止重复展开，无守卫头按实际预处理行为保留有意义的重复包含，无界包含环报错。系统头通过 `#include` 保留。已由先前 include 提供且有守卫的系统头可去重，`<cassert>` 和 `<assert.h>` 保留重包含语义。
+- 默认只输出启用的条件分支，并裁剪未引用的自由函数、可安全移除的变量、模板家族及宏。被保留的类保留其成员，命名空间递归裁剪。`--keep-conditions` 保留所有分支与声明，走独立的 include 拼接路径。
+- VS Code 提供 `Ctrl+Shift+C`、命令面板和编辑器右键菜单。主要设置是 `algocopy.includePaths`、`algocopy.defines`、`algocopy.undefines`、`algocopy.std` 和 `algocopy.executablePath`。失败时查看 AlgoCopy 输出面板的实际 CLI 参数和完整诊断。
+- PCH 加速主文件开头连续的系统 include 前缀，按 Clang 版本、target、语言标准、宏、搜索路径和前缀等配置复用。Windows 缓存默认位于 `%LOCALAPPDATA%/AlgoCopy/pch`。设置 `ALGOCOPY_NO_PCH=1` 可排查缓存相关差异。
+
+## 验证与交付快照
+
+- 最近一次完整验证为 2026-11-23，回归 **42/42**，插件冒烟通过。普通正例依次编译原始文件与展开文件，再对同一输入比较 stdout 和退出码。负例检查诊断及失败时的输出行为。
+- `t43` 覆盖空元组 CTAD、类模板依赖和 `using` 声明。`t44` 覆盖 `std::ranges`、`std::views` 的命名空间别名。最近一次修复让渲染器识别由系统 include 提供的命名空间，避免误删对应别名。已用本机实际题解验证展开后的 GCC C++23 语法检查。
+- `build/algocopy.exe` 与 2026-11-23 生成的 `dist/algocopy-0.1.0.vsix` 对应当前修复。本机 VS Code 已覆盖安装，安装目录内嵌 CLI 与构建产物的哈希一致。现有 `dist/algocopy-0.1.0-win64.zip` 日期较早，仍待重新打包以包含最新修复。
+
+## 构建、测试与打包
+
+- 已验证环境为 Windows 11、MSVC、CMake/Ninja 和 LLVM/Clang 23.1.5。项目源码以 C++20 构建，运行时解析标准由 `--std` 控制。LLVM 链接需要 zlib/zstd 静态库，可用 `pwsh -File scripts/build-deps.ps1` 准备，或通过 CMake 参数指定本机路径。
+- 已配置的构建目录可在 MSVC 开发者环境中运行 `cmake --build build`。`scripts/build.bat` 含本机绝对路径，会先删除 `build/` 再配置，使用前核对路径。运行和分发时将 `clang-resource/` 与 CLI 放在同一目录。
+- 运行 `node tests/run_tests.mjs` 和 `node extensions/vscode/test/smoke.cjs`。回归脚本默认使用 `D:/mingw64/cur/bin/g++.exe`，可用 `GXX` 覆盖。新增回归放在 `tests/cases/`，通过 `case.json` 配置语言版本、编译宏、输入与断言。
+- `pwsh -File scripts/package-vsix.ps1` 生成内嵌 CLI 和资源头的 VSIX，`pwsh -File scripts/package.ps1` 生成 Windows ZIP。用 `code --install-extension .\dist\algocopy-0.1.0.vsix --force` 安装，再在 VS Code 重载窗口。
+
+## 已知边界
+
+- 内置 Clang 和目标 GCC 对某些 C++ 写法的接受情况存在差异。排查时分别检查原文件能否被 Clang 解析，以及展开文件能否用目标编译器构建。关注 ADL、模板依赖、命名空间别名、预处理顺序等容易漏保留的场景。
+- 非 ASCII 路径已在 Windows 上验证 AlgoCopy 展开。MinGW 链接器可能无法在中文目录中写入可执行文件，回归将可执行文件集中输出到 ASCII 路径。Linux/macOS 尚无实测记录，P2 类成员裁剪等实验功能尚未实现。
+- 修改裁剪规则时，用触发问题的最小用例验证展开前后可编译且行为一致。新增或修改的代码注释用中文，API 名称、标识符和命令保持原名。

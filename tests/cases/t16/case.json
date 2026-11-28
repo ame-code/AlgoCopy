@@ -1,0 +1,10 @@
+{
+  "std": "c++17",
+  "mustContain": [
+    "#define NO_STEP 2",
+    "#define TWICE(x) ((x) * NO_STEP)"
+  ],
+  "mustNotContain": [
+    "UNUSED_MACRO"
+  ]
+}
