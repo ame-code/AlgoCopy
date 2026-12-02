@@ -1,0 +1,15 @@
+{
+  "std": "c++23",
+  "mustContain": [
+    "typedef struct { int v; } Anon",
+    "typedef union { int i; float f; } Num",
+    "typedef enum { RED, BLUE } Color",
+    "typedef struct Tag { int w; } TagAlias"
+  ],
+  "countOf": [
+    { "text": "Anon;", "count": 1 },
+    { "text": "Num;", "count": 1 },
+    { "text": "Color;", "count": 1 },
+    { "text": "TagAlias;", "count": 1 }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "std": "c++17",
+  "countOf": [
+    {
+      "text": "int shared()",
+      "count": 1
+    }
+  ]
+}

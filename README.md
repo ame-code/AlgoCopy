@@ -37,15 +37,24 @@ algocopy [options] --stdin
   -I, --include <dir>    头文件搜索路径（可重复；支持 $HOME、${HOME}、%USERPROFILE%）
   -D, --define <name>    裁剪条件编译时假定的宏（默认只加 ONLINE_JUDGE）
   -U, --undef <name>     取消某个假定宏
-  --std=<ver>            c++17（默认）/ c++20 / c++23，仅影响解析
-  --target=<triple>      目标三元组（默认用 g++ -dumpmachine 探测）
+  --std=<ver>            c++17（默认）/ c++20 / c++23 / c++26，仅影响解析
+  --target=<triple>      目标三元组（默认用 g++ -dumpmachine 探测，
+                         ALGOCOPY_TARGET 环境变量优先）
   -o, --output <file>    输出文件（默认 stdout）
   --keep-conditions      保留 #if/#ifdef 原结构与全部代码（只做 include 拼接）
   --no-default-defines   不再自动定义 ONLINE_JUDGE
+  --verify               展开后调用 g++ 做一次语法检查，失败则不写输出
+  --verify-cmd <cmd>     --verify 使用的编译器（默认 g++，
+                         或 ALGOCOPY_VERIFY_CMD）
+  --stats-json           往 stderr 打一行 JSON：参与展开的文件、保留/裁掉的
+                         声明数、字节数（给编辑器与 CI 解析用）
+  --line-directives      在每个片段前插入 #line，展开后报错仍指回源文件与行号
+  --watch                监听主文件与所有参与展开的头文件，变化即重新展开
+                         （必须配合 -o）
   --stdin                从标准输入读主文件
   --stdin-name <path>    --stdin 时按该路径解析（相对 #include、诊断里的文件名）
   --version              打印版本
-  -v, --verbose          打印统计（展开的用户文件数、被裁掉的声明数、字节数）
+  -v, --verbose          打印统计（展开的用户文件数、保留/裁掉的声明数、字节数）
   -h, --help             帮助
 ```
 
@@ -97,18 +106,24 @@ E:/work/cpp/A.cpp:28:23: note: in instantiation of function template specializat
 ## 测试
 
 ```
-node tests/run_tests.mjs        # 37 个用例的三阶段验证
+node tests/run_tests.mjs        # 54 个用例的三阶段验证
 node extensions/vscode/test/smoke.cjs
 ```
 
 三阶段验证对每个用例断言：`①` 原始多文件代码可编译运行；`②` 展开后的单文件在**相同编译选项**下可编译运行；`③` 同一输入产生完全相同的输出。任一阶段失败即判为工具 bug。
-用例覆盖：基本展开、模板、`std::formatter` 特化、副作用全局对象、`extern "C"`、`[[maybe_unused]]`、守卫/`#pragma once` 去重、多路径包含同一头文件、宏依赖顺序、条件编译（含函数体内）、嵌套命名空间、`using namespace`、无守卫循环包含（负例）、守卫循环包含、`<bits/stdc++.h>` 压力用例、用户头间接引入 `<format>`/`<string>`。
+用例覆盖：基本展开、模板、`std::formatter` 特化、副作用全局对象、`extern "C"`、`[[maybe_unused]]`、守卫/`#pragma once` 去重、
+多路径包含同一头文件、宏依赖顺序、条件编译（含函数体内）、嵌套命名空间、`using namespace`、无守卫循环包含（负例）、
+守卫循环包含、`<bits/stdc++.h>` 压力用例、用户头间接引入 `<format>`/`<string>`、空元组 CTAD 与依赖名、
+`std::ranges` 命名空间别名、未被使用的库模板特化、多声明符与宏生成声明、concept 与推导指引、ADL 自由运算符、
+`#pragma GCC optimize/target`、C++26 包索引、`--verify` 自校验、
+未被引用的类型定义随引用图一起被裁、匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍、
+`--line-directives` 的 `#line` 行号、`--stats-json` 的统计输出、`--watch` 缺少 `-o` 的负例。
 
 ## 打包
 
 ```bat
 scripts\build.bat                     :: 先构建
-powershell -File scripts\package.ps1  :: 产出 dist\algocopy-0.1.0-win64.zip
+pwsh -File scripts\package.ps1        :: 产出 dist\algocopy-0.1.0-win64.zip
 ```
 
 压缩包内容：`algocopy.exe`、`clang-resource/`（clang 内置头，缺失会导致 `float.h` 找不到）、`vscode-algocopy-0.1.0.vsix`（插件安装包，内嵌 CLI）、`README.md`、`FEATURES.md`、`docs/`。
@@ -116,8 +131,15 @@ powershell -File scripts\package.ps1  :: 产出 dist\algocopy-0.1.0-win64.zip
 插件单独打包成 VSIX（内嵌 `algocopy.exe` 与 `clang-resource/`，装完即用）：
 
 ```bat
-powershell -File scripts\package-vsix.ps1   :: 产出 dist\algocopy-0.1.0.vsix（约 23MB）
+pwsh -File scripts\package-vsix.ps1         :: 产出 dist\algocopy-0.1.0.vsix（约 23MB）
 ```
+
+改完代码后必须重新打包并覆盖安装，否则插件仍在跑旧包里内嵌的 CLI：
+
+```bat
+code --install-extension .\dist\algocopy-0.1.0.vsix --force
+```
+
 ## 已知边界
 
 - 采用语法级（AST 引用）分析而非完整语义分析：仅通过重载决议选中、或仅靠 ADL 找到的函数可能被误判为未使用。模板家族整体保留、类成员一律保留等保守策略降低了误删概率。
@@ -148,3 +170,5 @@ bash scripts/install-extension.sh      # Windows 也可用 scripts\install-exten
 | `ALGOCOPY_EXE` | VS Code 插件使用的可执行文件路径（仅次于 `algocopy.executablePath` 设置） |
 | `ALGOCOPY_NO_PCH` | 非空则禁用预编译头缓存（排查解析类问题或测量冷启动时用） |
 | `LLVM_ROOT` | 构建时未传 `-DLLVM_ROOT` 时的默认 LLVM 目录 |
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

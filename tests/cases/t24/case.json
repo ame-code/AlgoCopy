@@ -1,0 +1,10 @@
+{
+  "std": "c++17",
+  "expectWarning": "condition tests '__linux__'",
+  "mustContain": [
+    "static const char* kOs = \"other\";"
+  ],
+  "mustNotContain": [
+    "\"linux\""
+  ]
+}

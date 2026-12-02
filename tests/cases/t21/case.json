@@ -1,0 +1,12 @@
+{
+  "std": "c++17",
+  "mustContain": [
+    "int step_of(int value);"
+  ],
+  "countOf": [
+    {
+      "text": "int step_of(int value);",
+      "count": 2
+    }
+  ]
+}

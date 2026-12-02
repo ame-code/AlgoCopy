@@ -1,0 +1,11 @@
+{
+  "std": "c++17",
+  "mustContain": [
+    "using i64",
+    "constexpr i64 MOD",
+    "struct Sieve"
+  ],
+  "mustNotContain": [
+    "unused_helper"
+  ]
+}

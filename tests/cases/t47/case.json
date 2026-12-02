@@ -1,0 +1,9 @@
+{
+  "std": "c++23",
+  "mustContain": [
+    "concept Addable",
+    "template <Addable T>",
+    "requires Addable<T>",
+    "Box(const char*) -> Box<std::string>"
+  ]
+}

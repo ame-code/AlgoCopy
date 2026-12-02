@@ -1,0 +1,7 @@
+{
+  "std": "c++17",
+  "expectError": [
+    "(in system header ",
+    "main.cpp:"
+  ]
+}

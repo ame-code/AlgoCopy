@@ -1,0 +1,19 @@
+{
+  "std": "c++23",
+  "mustContain": [
+    "#include <format>",
+    "struct std::formatter<Point>",
+    "std::format(\"{}\", p)"
+  ],
+  "mustNotContain": [
+    "fallback",
+    "unused_in_point_header",
+    "LOCAL"
+  ],
+  "countOf": [
+    {
+      "text": "#include <format>",
+      "count": 1
+    }
+  ]
+}

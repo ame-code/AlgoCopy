@@ -1,0 +1,6 @@
+{
+  "std": "c++23",
+  "verify": true,
+  "mustContain": ["int sum_all(const std::vector<int>& v)"],
+  "mustNotContain": ["never_called"]
+}

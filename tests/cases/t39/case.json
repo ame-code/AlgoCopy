@@ -1,0 +1,11 @@
+{
+  "std": "c++17",
+  "mustContain": [
+    "#include <bits/stdc++.h>",
+    "std::pair"
+  ],
+  "mustNotContain": [
+    "#include <cstddef>",
+    "#include <type_traits>"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "std": "c++17",
+  "args": ["--line-directives"],
+  "mustContain": ["#line 1 ", "#line 3 "],
+  "mustNotContain": ["unused_helper"]
+}

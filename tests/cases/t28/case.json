@@ -1,0 +1,10 @@
+{
+  "std": "c++17",
+  "mustContain": [
+    "#define STR(x) STR1(x)",
+    "#define JOIN(a, b) JOIN1(a, b)"
+  ],
+  "mustNotContain": [
+    "#define UNUSED"
+  ]
+}

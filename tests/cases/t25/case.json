@@ -1,0 +1,7 @@
+{
+  "std": "c++17",
+  "mustContain": [
+    "auto [a, b]",
+    "auto add = [a](int v)"
+  ]
+}

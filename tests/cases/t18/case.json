@@ -1,0 +1,13 @@
+{
+  "std": "c++17",
+  "mustContain": [
+    "#include <bits/stdc++.h>",
+    "struct Edge",
+    "dijkstra"
+  ],
+  "mustNotContain": [
+    "unused_helper",
+    "#include <vector>",
+    "#include <queue>"
+  ]
+}

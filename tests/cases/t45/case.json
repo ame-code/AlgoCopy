@@ -1,0 +1,14 @@
+{
+  "std": "c++23",
+  "mustContain": [
+    "using reed::vector",
+    "struct vector"
+  ],
+  "mustNotContain": [
+    "struct tuple",
+    "class tuple",
+    "using reed::tuple",
+    "tuple_size<reed::tuple",
+    "tuple_element<"
+  ]
+}

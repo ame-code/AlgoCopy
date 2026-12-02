@@ -1,0 +1,11 @@
+{
+  "std": "c++17",
+  "mustContain": [
+    "struct Box {",
+    "struct Box<int>",
+    "struct Box<T*>"
+  ],
+  "mustNotContain": [
+    "UnusedFamily"
+  ]
+}

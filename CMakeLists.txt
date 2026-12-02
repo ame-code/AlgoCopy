@@ -1,0 +1,126 @@
+cmake_minimum_required(VERSION 3.20)
+project(AlgoCopy VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+# ---------------------------------------------------------------------------
+# LLVM / Clang locations (override with -DLLVM_ROOT=... / -DZLIB_LIB=... / -DZSTD_LIB=...)
+# ---------------------------------------------------------------------------
+if(NOT LLVM_ROOT)
+  if(DEFINED ENV{LLVM_ROOT})
+    set(LLVM_ROOT $ENV{LLVM_ROOT})
+  else()
+    message(FATAL_ERROR "LLVM_ROOT is not set. Pass -DLLVM_ROOT=<dir of the extracted LLVM release>")
+  endif()
+endif()
+file(TO_CMAKE_PATH "${LLVM_ROOT}" LLVM_ROOT)
+
+set(LLVM_DIR "${LLVM_ROOT}/lib/cmake/llvm")
+set(Clang_DIR "${LLVM_ROOT}/lib/cmake/clang")
+
+# External dependencies referenced by LLVMExports.cmake but not shipped with the
+# release. Declare empty placeholders so the imported targets can resolve.
+find_package(Threads REQUIRED)
+if(NOT TARGET ZLIB::ZLIB)
+  add_library(ZLIB::ZLIB INTERFACE IMPORTED)
+endif()
+if(NOT TARGET zstd::libzstd_shared)
+  add_library(zstd::libzstd_shared INTERFACE IMPORTED)
+endif()
+if(NOT TARGET zstd::libzstd_static)
+  add_library(zstd::libzstd_static INTERFACE IMPORTED)
+endif()
+if(NOT TARGET DIASDK::Diaguids)
+  add_library(DIASDK::Diaguids INTERFACE IMPORTED)
+endif()
+
+find_package(LLVM REQUIRED CONFIG)
+find_package(Clang REQUIRED CONFIG)
+
+message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION} at ${LLVM_DIR}")
+
+# ---------------------------------------------------------------------------
+# zlib / zstd are required by LLVMSupport at link time.
+# ---------------------------------------------------------------------------
+if(NOT ZLIB_LIB)
+  set(ZLIB_LIB "${CMAKE_SOURCE_DIR}/third_party/dist/zlib.lib")
+endif()
+if(NOT ZSTD_LIB)
+  set(ZSTD_LIB "${CMAKE_SOURCE_DIR}/third_party/dist/zstd.lib")
+endif()
+if(NOT ZSTD_INCLUDE)
+  set(ZSTD_INCLUDE "${CMAKE_SOURCE_DIR}/third_party/zstd/include")
+endif()
+if(NOT EXISTS "${ZLIB_LIB}" OR NOT EXISTS "${ZSTD_LIB}")
+  message(FATAL_ERROR "zlib/zstd static libraries not found. Run scripts/build-deps.ps1 first (expected ${ZLIB_LIB} and ${ZSTD_LIB}).")
+endif()
+
+# ---------------------------------------------------------------------------
+# AlgoCopy core library
+# ---------------------------------------------------------------------------
+file(GLOB_RECURSE ALGOCOPY_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+
+add_executable(algocopy ${ALGOCOPY_SOURCES})
+target_compile_definitions(algocopy PRIVATE ALGOCOPY_VERSION="${PROJECT_VERSION}")
+target_include_directories(algocopy PRIVATE src)
+
+# Clang needs its builtin headers (float.h, stddef.h, ...). Ship them next to
+# the executable so the tool does not depend on an installed LLVM.
+file(GLOB CLANG_RESOURCE_INCLUDES "${LLVM_ROOT}/lib/clang/*/include")
+if(CLANG_RESOURCE_INCLUDES)
+  list(SORT CLANG_RESOURCE_INCLUDES)
+  list(GET CLANG_RESOURCE_INCLUDES -1 CLANG_RESOURCE_INCLUDE)
+  get_filename_component(CLANG_RESOURCE_DIR "${CLANG_RESOURCE_INCLUDE}" DIRECTORY)
+  message(STATUS "Clang resource dir: ${CLANG_RESOURCE_DIR}")
+  target_compile_definitions(algocopy PRIVATE ALGOCOPY_RESOURCE_DIR="${CLANG_RESOURCE_DIR}")
+endif()
+add_definitions(${LLVM_DEFINITIONS})
+# The official Windows release is built with dllimport annotations in the headers
+# but ships static component archives. Widening makes the `dllimport` attribute a
+# no-op so those archives can be linked directly (see tools/README).
+if(MSVC)
+  add_compile_options(/Zc:dllimportSearch)
+endif()
+target_include_directories(algocopy SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
+
+# Match the LLVM release build: no RTTI, no exceptions, static CRT.
+if(MSVC)
+  target_compile_options(algocopy PRIVATE /EHsc /GR- /MT /W4 /utf-8 /Zc:preprocessor)
+  # Clang's headers warn under MSVC; keep our own warnings meaningful.
+  target_compile_options(algocopy PRIVATE /wd4100)
+else()
+  target_compile_options(algocopy PRIVATE -fno-rtti -fno-exceptions -Wall -Wextra)
+endif()
+
+target_link_libraries(algocopy PRIVATE
+  "${ZLIB_LIB}"
+  "${ZSTD_LIB}"
+  ${LLVM_SYSTEM_LIBS}
+  clangTooling
+  clangFrontend
+  clangDriver
+  clangSerialization
+  clangParse
+  clangSema
+  clangAnalysis
+  clangASTMatchers
+  clangEdit
+  clangAST
+  clangLex
+  clangBasic
+)
+target_include_directories(algocopy PRIVATE "${ZSTD_INCLUDE}")
+
+# Keep the resource headers beside the binary for local runs.
+if(CLANG_RESOURCE_DIR)
+  add_custom_command(TARGET algocopy POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CLANG_RESOURCE_DIR}/include"
+            "$<TARGET_FILE_DIR:algocopy>/clang-resource/include"
+    COMMENT "Copying clang builtin headers")
+endif()

@@ -1,0 +1,138 @@
+{
+  "name": "algocopy",
+  "displayName": "AlgoCopy",
+  "description": "展开本地头文件，把多文件 C++ 题解合并成可提交到 OJ 的单文件代码",
+  "version": "0.1.0",
+  "publisher": "algocopy",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ame-code/AlgoCopy.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "activationEvents": [
+    "onCommand:algocopy.expand"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "algocopy.expand",
+        "title": "展开当前文件并复制到剪贴板",
+        "category": "AlgoCopy"
+      },
+      {
+        "command": "algocopy.showOutput",
+        "title": "显示 AlgoCopy 输出",
+        "category": "AlgoCopy"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "algocopy.expand",
+        "key": "ctrl+shift+c",
+        "mac": "cmd+shift+c",
+        "when": "editorTextFocus && !editorReadonly && editorLangId == cpp"
+      },
+      {
+        "command": "algocopy.expand",
+        "key": "ctrl+alt+c",
+        "mac": "cmd+alt+c",
+        "when": "editorTextFocus && !editorReadonly && editorLangId == cpp"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "algocopy.expand",
+          "when": "editorLangId == cpp",
+          "group": "algocopy@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "algocopy.expand",
+          "when": "editorLangId == cpp"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "AlgoCopy",
+      "properties": {
+        "algocopy.executablePath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "`algocopy` 可执行文件路径。留空时依次尝试工作区的 `build/algocopy.exe` 与 `PATH` 中的 `algocopy`。"
+        },
+        "algocopy.includePaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "头文件搜索路径，支持 `${workspaceFolder}`、`${fileDirname}` 与环境变量（`$HOME`、`%USERPROFILE%`）。相对路径按工作区根目录解析。"
+        },
+        "algocopy.defines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "ONLINE_JUDGE"
+          ],
+          "markdownDescription": "裁剪条件编译时假定的宏集。默认只含 `ONLINE_JUDGE`，不继承本地编译宏。"
+        },
+        "algocopy.undefines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "在假定宏集中额外取消的宏（`-U`），用于覆盖 `algocopy.defines` 或编译器预置宏。"
+        },
+        "algocopy.std": {
+          "type": "string",
+          "enum": [
+            "c++17",
+            "c++20",
+            "c++23",
+            "c++26"
+          ],
+          "default": "c++17",
+          "markdownDescription": "解析时使用的 C++ 标准。"
+        },
+        "algocopy.target": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "目标三元组（`--target=`）。留空时由 CLI 用 `g++ -dumpmachine` 探测。"
+        },
+        "algocopy.keepConditions": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "保留 `#if`/`#ifdef` 原结构与全部代码，只做 include 拼接（`--keep-conditions`）。"
+        },
+        "algocopy.verify": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "展开后用 `g++` 做一次语法检查，不通过则不复制到剪贴板（`--verify`）。"
+        },
+        "algocopy.showStats": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "复制成功后在状态栏显示展开结果的行数与字符数。"
+        },
+        "algocopy.saveBeforeExpand": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "展开前保存当前文件（工具需要磁盘上的文件来解析 `#include`）。"
+        }
+      }
+    }
+  }
+}

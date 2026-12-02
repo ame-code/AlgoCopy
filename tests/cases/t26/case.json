@@ -1,0 +1,10 @@
+{
+  "std": "c++17",
+  "mustContain": [
+    "inline Vec operator+",
+    "int hidden_sum(const Vec& v)"
+  ],
+  "mustNotContain": [
+    "unused_helper"
+  ]
+}
