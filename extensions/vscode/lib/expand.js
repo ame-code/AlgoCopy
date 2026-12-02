@@ -90,6 +90,9 @@ function buildArgs(file, options) {
   for (const def of options.defines || []) args.push('-D' + def);
   for (const undef of options.undefs || []) args.push('-U' + undef);
   if (options.noDefaultDefines) args.push('--no-default-defines');
+  if (options.target) args.push('--target=' + options.target);
+  if (options.keepConditions) args.push('--keep-conditions');
+  if (options.verify) args.push('--verify');
   return args;
 }
 

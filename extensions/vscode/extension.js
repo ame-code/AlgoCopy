@@ -76,6 +76,9 @@ async function expand() {
     defines: cfg.get('defines', ['ONLINE_JUDGE']),
     undefs: cfg.get('undefines', []),
     noDefaultDefines: (cfg.get('defines', ['ONLINE_JUDGE']) || []).length === 0,
+    target: cfg.get('target', ''),
+    keepConditions: cfg.get('keepConditions', false),
+    verify: cfg.get('verify', false),
     cwd: path.dirname(file),
     timeoutMs: 60000,
   };

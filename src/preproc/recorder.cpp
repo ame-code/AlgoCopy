@@ -153,6 +153,34 @@ void Recorder::InclusionDirective(SourceLocation hash_loc, const Token& include,
   includes_.push_back(rec);
 }
 
+void Recorder::PragmaDirective(SourceLocation loc, PragmaIntroducerKind introducer) {
+  (void)introducer;
+  if (loc.isInvalid()) return;
+  const SourceLocation exp = sm_.getExpansionLoc(loc);
+  if (exp.isInvalid()) return;
+  if (sm_.isInSystemHeader(exp) || sm_.isWrittenInScratchSpace(exp)) return;
+  const FileID fid = sm_.getFileID(exp);
+  if (fid.isInvalid()) return;
+  PragmaRecord rec;
+  rec.fid = hashOf(fid);
+  rec.offset = sm_.getFileOffset(exp);
+  rec.order = order_++;
+  rec.text = lineText(fid, rec.offset);
+  // pragma 名（once / GCC / message / pack …）：跳过 '#' 与 'pragma' 之后的第一个词。
+  const std::string& t = rec.text;
+  size_t i = t.find("pragma");
+  if (i != std::string::npos) {
+    i += 6;
+    while (i < t.size() && (t[i] == ' ' || t[i] == 0x09)) ++i;
+    const size_t b = i;
+    while (i < t.size() && ((t[i] >= 'a' && t[i] <= 'z') || (t[i] >= 'A' && t[i] <= 'Z') ||
+                            (t[i] >= '0' && t[i] <= '9') || t[i] == '_'))
+      ++i;
+    rec.name = t.substr(b, i - b);
+  }
+  pragmas_.push_back(rec);
+}
+
 void Recorder::MacroDefined(const Token& name, const MacroDirective* md) {
   (void)name;
   if (!md) return;

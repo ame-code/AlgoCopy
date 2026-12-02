@@ -60,6 +60,117 @@ std::string normalizeEol(std::string text) {
 
 bool isBlank(char c) { return c == kSpace || c == kTab || c == kLF || c == 0x0D; }
 
+// 跳过空白与注释，返回下一个有效字符的偏移；到达末尾时返回 buf.size()。
+unsigned skipTrivia(const llvm::StringRef buf, unsigned k) {
+  while (k < buf.size()) {
+    const char ch = buf[k];
+    if (isBlank(ch)) {
+      ++k;
+      continue;
+    }
+    if (ch == '/' && k + 1 < buf.size() && buf[k + 1] == '/') {
+      while (k < buf.size() && buf[k] != kLF) ++k;
+      continue;
+    }
+    if (ch == '/' && k + 1 < buf.size() && buf[k + 1] == 0x2A) {
+      k += 2;
+      while (k + 1 < buf.size() && !(buf[k] == 0x2A && buf[k + 1] == '/')) ++k;
+      k = std::min<unsigned>(k + 2, static_cast<unsigned>(buf.size()));
+      continue;
+    }
+    break;
+  }
+  return k;
+}
+
+// 从 k 起扫描到同层的分号，返回分号之后的偏移。跨越字符串/字符字面量、注释与
+// 圆括号/方括号/花括号的嵌套；找不到分号时返回末尾。用于把一条多声明符声明语句整段取出。
+unsigned scanToSemicolon(const llvm::StringRef buf, unsigned k) {
+  int depth = 0;
+  while (k < buf.size()) {
+    const char ch = buf[k];
+    if (ch == '/' && k + 1 < buf.size() && buf[k + 1] == '/') {
+      while (k < buf.size() && buf[k] != kLF) ++k;
+      continue;
+    }
+    if (ch == '/' && k + 1 < buf.size() && buf[k + 1] == 0x2A) {
+      k += 2;
+      while (k + 1 < buf.size() && !(buf[k] == 0x2A && buf[k + 1] == '/')) ++k;
+      k = std::min<unsigned>(k + 2, static_cast<unsigned>(buf.size()));
+      continue;
+    }
+    if (ch == 34 || ch == 39) {
+      const char quote = ch;
+      ++k;
+      while (k < buf.size() && buf[k] != quote) {
+        if (buf[k] == 92) ++k;
+        ++k;
+      }
+      ++k;
+      continue;
+    }
+    if (ch == '(' || ch == '[' || ch == '{') {
+      ++depth;
+      ++k;
+      continue;
+    }
+    if (ch == ')' || ch == ']' || ch == '}') {
+      if (depth > 0) --depth;
+      ++k;
+      continue;
+    }
+    if (ch == ';' && depth == 0) return k + 1;
+    ++k;
+  }
+  return static_cast<unsigned>(buf.size());
+}
+
+// 宏生成的声明（例如 DEF_SOLVER(alpha, 11)）在 AST 里的起止都落在宏体内部，按偏移切片
+// 只能得到宏名本身。这里认出起点处的宏调用并返回它的结尾；起点不是「标识符 + 括号列表」
+// 这种形状时原样返回。
+unsigned macroInvocationEnd(const llvm::StringRef buf, unsigned begin_off) {
+  const auto isIdent = [](char ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+           ch == '_';
+  };
+  unsigned k = begin_off;
+  if (k >= buf.size() || !isIdent(buf[k]) || (buf[k] >= '0' && buf[k] <= '9')) return begin_off;
+  while (k < buf.size() && isIdent(buf[k])) ++k;
+  unsigned p = skipTrivia(buf, k);
+  if (p >= buf.size() || buf[p] != '(') return begin_off;
+  int depth = 0;
+  while (p < buf.size()) {
+    const char ch = buf[p];
+    if (ch == '/' && p + 1 < buf.size() && buf[p + 1] == '/') {
+      while (p < buf.size() && buf[p] != kLF) ++p;
+      continue;
+    }
+    if (ch == 34 || ch == 39) {
+      const char quote = ch;
+      ++p;
+      while (p < buf.size() && buf[p] != quote) {
+        if (buf[p] == 92) ++p;
+        ++p;
+      }
+      ++p;
+      continue;
+    }
+    if (ch == '(') {
+      ++depth;
+    } else if (ch == ')') {
+      --depth;
+      if (depth == 0) {
+        // 宏调用自身的分号属于这条声明语句：`FOO(x);`。原文没写就停在这里。
+        const unsigned tail = skipTrivia(buf, p + 1);
+        if (tail < buf.size() && buf[tail] == 0x3B) return tail + 1;
+        return p + 1;
+      }
+    }
+    ++p;
+  }
+  return begin_off;
+}
+
 bool isPragmaLine(const std::string& text) {
   size_t i = 0;
   while (i < text.size() && (text[i] == kSpace || text[i] == kTab)) ++i;
@@ -244,9 +355,45 @@ bool Renderer::declText(const Decl* d, Piece& out, SourceLocation begin_override
   unsigned end_off = token_end.isValid() ? sm.getFileOffset(token_end)
                                          : sm.getFileOffset(end) + 1;
   if (end_off > buf.size()) end_off = static_cast<unsigned>(buf.size());
-  unsigned k = end_off;
-  while (k < buf.size() && isBlank(buf[k])) ++k;
-  if (k < buf.size() && buf[k] == 0x3B) end_off = k + 1;
+  // 声明可能由宏展开产生：此时 AST 的起止偏移都落在宏体内部，按偏移切片只会得到宏名。
+  // 只有起止位置确实来自宏展开时才这样处理，否则 `Box(const char*)` 这种正常声明会被误认。
+  const bool from_macro = d->getBeginLoc().isMacroID() || d->getEndLoc().isMacroID();
+  const unsigned macro_end = from_macro ? macroInvocationEnd(buf, off) : off;
+  if (macro_end > off) {
+    out.offset = off;
+    out.child = 0;
+    const auto found = masks_.find(Recorder::hashOf(fid));
+    const std::vector<std::pair<unsigned, unsigned>> no_cuts;
+    const std::vector<std::pair<unsigned, unsigned>>& cuts =
+        found == masks_.end() ? no_cuts : found->second;
+    // 宏调用的文本原样保留：分号已由 macroInvocationEnd 一并取出，这里再补一个会重复。
+    out.text = trimRight(sliceMasked(buf, off, macro_end, cuts));
+    out.block = true;
+    return true;
+  }
+  // 一条声明语句可以声明多个名字（`int head[M], ecnt;` 或 `struct Edge {...} e[M];`），
+  // 而 AST 里每个名字各有自己的结束位置。只取到第一个名字会截断语句，所以扫到同层的分号。
+  const unsigned decl_end = end_off;
+  unsigned semi_end = end_off;
+  const unsigned a = skipTrivia(buf, end_off);
+  const bool at_end = a >= buf.size();
+  if (!at_end && buf[a] == 0x3B) {
+    semi_end = a + 1;
+  } else if (!at_end) {
+    const char next_ch = buf[a];
+    const bool continues = next_ch == 0x2C || next_ch == 0x5B || next_ch == 0x28 || next_ch == 0x3D;
+    // 推导指引的尾部返回类型：`Box(const char*) -> Box<std::string>;`。
+    const bool arrow = next_ch == 0x2D && a + 1 < buf.size() && buf[a + 1] == 0x3E;
+    // 类型定义后面还可以紧跟声明符：`struct Edge {...} e[M];`。此时 AST 里记录的结束位置在
+    // 右花括号上，紧随其后的标识符/指针符号都属于同一条语句。
+    // 只有「类型定义 + 声明符」这一形态才这样补：`const struct Circle& c` 里的
+    // elaborated-type-specifier 不是定义，其后的 `&` 属于外层声明，不能继续扫描。
+    const auto* as_tag = dyn_cast<TagDecl>(d);
+    const bool tagged = as_tag != nullptr && as_tag->isCompleteDefinition() &&
+                        (isIdentChar(next_ch) || next_ch == 0x2A || next_ch == 0x26);
+    if (continues || arrow || tagged) semi_end = scanToSemicolon(buf, decl_end);
+  }
+  if (semi_end > end_off) end_off = semi_end;
   if (end_off <= off) return false;
   out.offset = off;
   out.child = 0;
@@ -505,6 +652,19 @@ std::string Renderer::run() {
   }
   collect(in_.tu);
   collectUsings();
+  // #pragma 指令不对应任何声明，必须单独补回；只保留用户文件里的，#pragma once 由守卫
+  // 机制处理，输出它没有意义。
+  if (in_.pragmas != nullptr) {
+    for (const PragmaRecord& p : *in_.pragmas) {
+      if (p.text.empty()) continue;
+      if (p.name == "once") continue;
+      Piece piece;
+      piece.offset = p.offset;
+      piece.text = p.text;
+      piece.block = false;
+      addPiece(p.fid, piece);
+    }
+  }
 
   // A macro is kept only when its name still occurs in the emitted text;
   // bodies feed the set, so the fixpoint keeps transitive uses.

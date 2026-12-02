@@ -82,6 +82,16 @@ int main(int argc, char** argv) {
     for (const std::string& e : result.errors) std::fprintf(stderr, "%s\n", e.c_str());
     return 1;
   }
+  // --verify：展开结果再交给目标编译器检查一次。失败时不写输出文件，
+  // 免得用户拿着一份编译不过的代码去提交。
+  if (opts.verify) {
+    std::vector<std::string> verify_errors;
+    if (!algocopy::verifyExpandedCode(opts, result.code, &verify_errors)) {
+      for (const std::string& e : verify_errors) std::fprintf(stderr, "%s\n", e.c_str());
+      return 1;
+    }
+    if (opts.verbose) std::fprintf(stderr, "algocopy: verify ok\n");
+  }
   if (opts.output_file.empty()) {
 #ifdef _WIN32
     // The text is already LF-normalized; keep the CRT from doubling the CRs.
@@ -97,8 +107,10 @@ int main(int argc, char** argv) {
     out.write(result.code.data(), static_cast<std::streamsize>(result.code.size()));
   }
   if (opts.verbose) {
-    std::fprintf(stderr, "algocopy: %u file(s), %u decl(s) dropped, %zu byte(s)\n",
-                 result.included_files, result.dropped_decls, result.code.size());
+    std::fprintf(stderr,
+                 "algocopy: %u file(s), %u decl(s) kept, %u decl(s) dropped, %zu byte(s)\n",
+                 result.included_files, result.kept_decls, result.dropped_decls,
+                 result.code.size());
   }
   return 0;
 }

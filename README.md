@@ -37,15 +37,19 @@ algocopy [options] --stdin
   -I, --include <dir>    头文件搜索路径（可重复；支持 $HOME、${HOME}、%USERPROFILE%）
   -D, --define <name>    裁剪条件编译时假定的宏（默认只加 ONLINE_JUDGE）
   -U, --undef <name>     取消某个假定宏
-  --std=<ver>            c++17（默认）/ c++20 / c++23，仅影响解析
-  --target=<triple>      目标三元组（默认用 g++ -dumpmachine 探测）
+  --std=<ver>            c++17（默认）/ c++20 / c++23 / c++26，仅影响解析
+  --target=<triple>      目标三元组（默认用 g++ -dumpmachine 探测，
+                         ALGOCOPY_TARGET 环境变量优先）
   -o, --output <file>    输出文件（默认 stdout）
   --keep-conditions      保留 #if/#ifdef 原结构与全部代码（只做 include 拼接）
   --no-default-defines   不再自动定义 ONLINE_JUDGE
+  --verify               展开后调用 g++ 做一次语法检查，失败则不写输出
+  --verify-cmd <cmd>     --verify 使用的编译器（默认 g++，
+                         或 ALGOCOPY_VERIFY_CMD）
   --stdin                从标准输入读主文件
   --stdin-name <path>    --stdin 时按该路径解析（相对 #include、诊断里的文件名）
   --version              打印版本
-  -v, --verbose          打印统计（展开的用户文件数、被裁掉的声明数、字节数）
+  -v, --verbose          打印统计（展开的用户文件数、保留/裁掉的声明数、字节数）
   -h, --help             帮助
 ```
 
@@ -97,12 +101,16 @@ E:/work/cpp/A.cpp:28:23: note: in instantiation of function template specializat
 ## 测试
 
 ```
-node tests/run_tests.mjs        # 37 个用例的三阶段验证
+node tests/run_tests.mjs        # 49 个用例的三阶段验证
 node extensions/vscode/test/smoke.cjs
 ```
 
 三阶段验证对每个用例断言：`①` 原始多文件代码可编译运行；`②` 展开后的单文件在**相同编译选项**下可编译运行；`③` 同一输入产生完全相同的输出。任一阶段失败即判为工具 bug。
-用例覆盖：基本展开、模板、`std::formatter` 特化、副作用全局对象、`extern "C"`、`[[maybe_unused]]`、守卫/`#pragma once` 去重、多路径包含同一头文件、宏依赖顺序、条件编译（含函数体内）、嵌套命名空间、`using namespace`、无守卫循环包含（负例）、守卫循环包含、`<bits/stdc++.h>` 压力用例、用户头间接引入 `<format>`/`<string>`。
+用例覆盖：基本展开、模板、`std::formatter` 特化、副作用全局对象、`extern "C"`、`[[maybe_unused]]`、守卫/`#pragma once` 去重、
+多路径包含同一头文件、宏依赖顺序、条件编译（含函数体内）、嵌套命名空间、`using namespace`、无守卫循环包含（负例）、
+守卫循环包含、`<bits/stdc++.h>` 压力用例、用户头间接引入 `<format>`/`<string>`、空元组 CTAD 与依赖名、
+`std::ranges` 命名空间别名、未被使用的库模板特化、多声明符与宏生成声明、concept 与推导指引、ADL 自由运算符、
+`#pragma GCC optimize/target`、C++26 包索引、`--verify` 自校验。
 
 ## 打包
 

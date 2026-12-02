@@ -22,6 +22,8 @@ struct RenderInput {
   const std::vector<MacroRecord>* macros = nullptr;
   const std::vector<IncludeRecord>* includes = nullptr;
   const std::vector<MaskRange>* masks = nullptr;
+  // 用户的 #pragma 指令（#pragma GCC optimize/target 等），不对应声明但影响编译行为。
+  const std::vector<PragmaRecord>* pragmas = nullptr;
   const std::set<const clang::Decl*>* valid = nullptr;
   // 用户为库模板写的特化（如 std::formatter<Point>）：它们的家族根位于系统头，是否输出
   // 要按特化逐个判断——pending 中的候选只在 kept 里时才输出。为空表示不做该过滤。

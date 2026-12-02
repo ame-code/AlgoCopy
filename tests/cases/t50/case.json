@@ -1,0 +1,9 @@
+{
+  "std": "c++26",
+  "mustContain": [
+    "args...[0]"
+  ],
+  "mustNotContain": [
+    "unused_helper"
+  ]
+}

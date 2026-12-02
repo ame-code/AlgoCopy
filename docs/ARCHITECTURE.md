@@ -14,8 +14,11 @@ main.cpp            CLI 参数解析、读输入、写输出
 
 不使用 `compile_commands.json`：`FixedCompilationDatabase` 里放 `--driver-mode=g++`、`--target=<triple>`、
 `-std=<ver>`、`-fsyntax-only`、`-resource-dir=<exe>/clang-resource`、`-I`、`-D`、`-U`。
-目标三元组通过 `g++ -dumpmachine` 探测（可用 `ALGOCOPY_TARGET` 覆盖）；MinGW 报告的 `-w64-mingw32`
-会规范化为 `-w64-windows-gnu`，否则 clang 会混用 MSVC 头与 libstdc++。
+目标三元组的优先级是 `--target=` → `ALGOCOPY_TARGET` → `g++ -dumpmachine` 探测；MinGW 报告的
+`-w64-mingw32` 会规范化为 `-w64-windows-gnu`，否则 clang 会混用 MSVC 头与 libstdc++。探测告吹时退到
+编译期固定值，并在 PATH 里找不到 g++ 时先给一条警告，说明为何会报 `'vector' file not found`。
+
+`--std` 接受 c++17/20/23/26 以及对应的 gnu++ 写法，直接透传给 clang。
 
 ## 记录阶段（PPCallbacks）
 
@@ -31,6 +34,18 @@ main.cpp            CLI 参数解析、读输入、写输出
 `CallExpr` 的被调函数、`CXXConstructExpr`、类型转换、类型声明、父声明、模板主模板。
 模板实例化/特化通过 `familyRoot` 归并到主模板，保证“家族整体保留/移除”。
 
+三类引用要额外造边，它们在普通遍历里落在系统头或根本不成表达式：
+
+- **概念**：`VisitConceptReference` 记 `concept` 的使用；模板参数的约束与 `TemplateParameterList` 的头部
+  `requires` 子句在 `traverseContents` 的 `TemplateDecl` 分支里遍历（遍历期间把 `owner_` 临时指向模板本身，
+  因为参数声明不在保留集合中，边必须挂在模板上）；`StaticAssertDecl` 的断言表达式单独遍历。
+- **推导指引**：`CXXDeductionGuideDecl` 由 `collectRoots` 登记进 `pending_`，在 `ValidSet::run()` 的不动点里
+  以 `getDeducedTemplate()` 的家族根是否存活为准，存活时把指引自身也 `push` 进集合（否则渲染阶段过滤掉它）。
+- **ADL 自由运算符**：`std::sort` 经 `std::less<void>`、`std::map` 经 `std::less`、`std::find` 经
+  `std::equal_to<void>` 在系统头模板体内查找用户运算符，这些边被 `isSystem` 过滤掉了。因此反向建边：
+  非成员重载运算符的每个形参用 `collectTypeDecls` 收集类型，对其中完整的 `CXXRecordDecl` 加 `record → operator` 边，
+  语义是「类型被保留则它的运算符被保留」。`collectTypeDecls` 因此需要递归 `ReferenceType`/`PointerType` 的 pointee。
+
 ## 裁剪判定
 
 `ValidSet` 从根集合（`main`、类/枚举定义、有副作用的全局对象、`[[maybe_unused]]`、
@@ -45,10 +60,23 @@ main.cpp            CLI 参数解析、读输入、写输出
 ## 渲染
 
 1. include 片段按路径去重（只统计用户文件，避免系统头抢先“占用”某个路径）。
-2. 收集可见声明 → 每段用 `declText` 取源码（吸收同行分号），条件区段在这里被 `sliceMasked` 裁掉。
-3. 命名空间 / `extern "C"` 外壳用合成文本，成员递归；空壳自动消失。
-4. 宏：扫描最终文本的标识符集合，只保留被引用的 `#define`，宏体参与固定点迭代；守卫宏与 `#pragma once` 丢弃。
-5. 输出按 `(文件, 偏移)` 排序拼接，去尾随空白，补单个换行。
+2. 收集可见声明 → 每段用 `declText` 取源码，条件区段在这里被 `sliceMasked` 裁掉。`declText` 有四条取文路径：
+   宏展开产生的声明走 `macroInvocationEnd`（回退到宏调用处，整句连同分号）；声明末尾若紧跟 `,`、`[`、`(`、`=`、
+   `->` 或带定义的 tag，说明是多声明符或推导指引，用 `scanToSemicolon` 扫到同层分号；其余按 `getEndLoc` 吸收紧紧随的分号。
+   `tagged` 判定必须同时要求 `isCompleteDefinition()`，否则 `const struct Circle& c` 这类 elaborated-type-specifier 会被误当成定义继续扫。
+3. 用户写的 `#pragma`（除 `#pragma once`）由 `Recorder::PragmaDirective` 记录成 `PragmaRecord`，按源位置作为独立片段插回。
+4. 命名空间 / `extern "C"` 外壳用合成文本，成员递归；空壳自动消失。
+5. 宏：扫描最终文本的标识符集合，只保留被引用的 `#define`，宏体参与固定点迭代；守卫宏与 `#pragma once` 丢弃。
+6. 输出按 `(文件, 偏移)` 排序拼接，去尾随空白，补单个换行。
+
+## 自校验（--verify）
+
+`verifyExpandedCode`（src/driver/expand.cpp）把渲染结果写进系统临时目录的 `algocopy-verify-<pid>.cpp`，
+用 `--verify-cmd` / `ALGOCOPY_VERIFY_CMD` / PATH 里的 `g++` 跑一次 `-std=<ver> -fsyntax-only`，
+stderr 重定向到同目录的 `.log` 后逐行扫描，把含 ` error: ` 的行（最多 20 条）加 `algocopy: verify: ` 前缀返回。
+诊断里的临时路径会替换成 `expanded.cpp`，两个临时文件随即删除。拿不到编译器时先 `findProgramByName` 解析
+绝对路径（Windows 的 `CreateProcess` 不搜 PATH），解析失败就直接报「cannot find … on PATH」。
+校验放在写输出文件之前，所以失败时不会落下半成品。
 
 ## keep-conditions 模式
 

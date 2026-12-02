@@ -41,7 +41,10 @@ VSIX 内嵌了 `bin/algocopy.exe` 与 `bin/clang-resource/`，装完重载窗口
 | `algocopy.includePaths` | `[]` | 头文件搜索路径，支持 `${workspaceFolder}`、`${fileDirname}`、`$HOME`、`%USERPROFILE%` |
 | `algocopy.defines` | `["ONLINE_JUDGE"]` | 裁剪条件编译时假定的宏集合（`-D`） |
 | `algocopy.undefines` | `[]` | 额外取消的宏（`-U`），优先于 `defines` 与编译器预置宏 |
-| `algocopy.std` | `c++17` | 解析用的标准：`c++17` / `c++20` / `c++23` |
+| `algocopy.std` | `c++17` | 解析用的标准：`c++17` / `c++20` / `c++23` / `c++26` |
+| `algocopy.target` | 空 | 目标三元组（`--target=`）；留空由 CLI 用 `g++ -dumpmachine` 探测 |
+| `algocopy.keepConditions` | `false` | 保留 `#if/#ifdef` 原结构与全部代码（`--keep-conditions`） |
+| `algocopy.verify` | `false` | 展开后调用 `g++` 做语法检查，不通过则不复制（`--verify`） |
 | `algocopy.showStats` | `true` | 是否在状态栏显示行数/字符数 |
 | `algocopy.saveBeforeExpand` | `true` | 展开前自动保存当前文件 |
 

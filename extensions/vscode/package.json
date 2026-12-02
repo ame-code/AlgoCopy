@@ -101,10 +101,26 @@
           "enum": [
             "c++17",
             "c++20",
-            "c++23"
+            "c++23",
+            "c++26"
           ],
           "default": "c++17",
           "markdownDescription": "解析时使用的 C++ 标准。"
+        },
+        "algocopy.target": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "目标三元组（`--target=`）。留空时由 CLI 用 `g++ -dumpmachine` 探测。"
+        },
+        "algocopy.keepConditions": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "保留 `#if`/`#ifdef` 原结构与全部代码，只做 include 拼接（`--keep-conditions`）。"
+        },
+        "algocopy.verify": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "展开后用 `g++` 做一次语法检查，不通过则不复制到剪贴板（`--verify`）。"
         },
         "algocopy.showStats": {
           "type": "boolean",

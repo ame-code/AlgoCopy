@@ -15,11 +15,14 @@
 #include <clang/Tooling/Tooling.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
+#include <llvm/Support/Process.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -224,16 +227,22 @@ class DropCounter : public RecursiveASTVisitor<DropCounter> {
       return true;
     const Decl* root = algocopy::familyRoot(d);
     if (!root) return true;
-    if (!valid_.count(root)) ++dropped_;
+    if (valid_.count(root)) {
+      ++kept_;
+    } else {
+      ++dropped_;
+    }
     return true;
   }
 
   unsigned dropped() const { return dropped_; }
+  unsigned kept() const { return kept_; }
 
  private:
   SourceManager& sm_;
   const std::set<const Decl*>& valid_;
   unsigned dropped_ = 0;
+  unsigned kept_ = 0;
 };
 
 void ExpandConsumer::HandleTranslationUnit(ASTContext& ctx) {
@@ -274,6 +283,7 @@ void ExpandConsumer::HandleTranslationUnit(ASTContext& ctx) {
   in.macros = &rec_->macros();
   in.includes = &rec_->includes();
   in.masks = &rec_->masks();
+  in.pragmas = &rec_->pragmas();
   in.valid = &valid.decls();
   in.pendingSpecializations = &valid.pendingSpecializations();
   in.keptSpecializations = &valid.keptSpecializations();
@@ -291,6 +301,7 @@ void ExpandConsumer::HandleTranslationUnit(ASTContext& ctx) {
     DropCounter counter(sm, valid.decls());
     counter.TraverseDecl(tu);
     action_.stats_->dropped_decls = counter.dropped();
+    action_.stats_->kept_decls = counter.kept();
   }
   const double tRender0 = acNow();
   *action_.code_ = algocopy::renderTranslationUnit(in);
@@ -415,7 +426,21 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
   std::vector<std::string> cmd;
   const std::string self = llvm::sys::fs::getMainExecutable(argv0, (void*)&expandTranslationUnit);
   cmd.push_back("--driver-mode=g++");
-  const std::string target = opts.target.empty() ? detectTarget() : opts.target;
+  std::string target = opts.target;
+  if (target.empty()) {
+    target = detectTarget();
+    // 没有 g++ 时只能退到编译期固定三元组，此时通常找不到 libstdc++ 头；
+    // 先给一条能自诊断的提示，免得用户对着 'vector' file not found 无从下手。
+    const char* forced = std::getenv("ALGOCOPY_TARGET");
+    const bool forced_env = forced != nullptr && *forced != 0;
+    if (!forced_env && !llvm::sys::findProgramByName("g++")) {
+      result.warnings.push_back(
+          "algocopy: warning: g++ not found in PATH; the target triple was guessed as " +
+          target +
+          " and libstdc++ headers may not be found (use --target=<triple> or "
+          "ALGOCOPY_TARGET)");
+    }
+  }
   if (!target.empty()) cmd.push_back("--target=" + target);
   cmd.push_back("-std=" + opts.std_version);
   cmd.push_back("-fsyntax-only");
@@ -522,6 +547,7 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
   result.code = code;
   result.included_files = stats.included_files;
   result.dropped_decls = stats.dropped_decls;
+  result.kept_decls = stats.kept_decls;
   if (pch.buildable) {
     // Fill the cache for the next run; the compile happens in a detached child
     // so this invocation keeps its latency.
@@ -532,6 +558,117 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
     }
   }
   return result;
+}
+
+namespace {
+
+// 拆出 --verify 要用的编译器命令；未显式指定时看环境变量，最后退到 PATH 里的 g++。
+// Windows 的 CreateProcess 不会自己搜 PATH，所以要先用 findProgramByName 解析成绝对路径。
+std::string verifyProgram(const Options& opts, bool* found) {
+  std::string name = "g++";
+  if (!opts.verify_command.empty()) {
+    name = opts.verify_command;
+  } else if (const char* env = std::getenv("ALGOCOPY_VERIFY_CMD")) {
+    if (*env != 0) name = env;
+  }
+  llvm::ErrorOr<std::string> resolved = llvm::sys::findProgramByName(name);
+  *found = static_cast<bool>(resolved);
+  return *found ? *resolved : name;
+}
+
+std::string readAll(const std::string& path) {
+  std::ifstream in(pathOf(path), std::ios::binary);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+// std::filesystem 在 C++20 下用 char8_t 表示路径文本，转回 UTF-8 的 std::string。
+std::string toUtf8Path(const std::filesystem::path& p) {
+  const std::u8string s = p.u8string();
+  return std::string(s.begin(), s.end());
+}
+
+// 编译器把临时文件路径写进诊断，用户看到会以为是自己的文件；统一换成 expanded.cpp。
+void rewriteTempPath(std::string& text, const std::string& tmp_path) {
+  size_t pos = 0;
+  while ((pos = text.find(tmp_path, pos)) != std::string::npos) {
+    text.replace(pos, tmp_path.size(), "expanded.cpp");
+    pos += 12;
+  }
+}
+
+}  // namespace
+
+bool verifyExpandedCode(const Options& opts, const std::string& code,
+                        std::vector<std::string>* errors) {
+  bool found = false;
+  const std::string program = verifyProgram(opts, &found);
+  if (!found) {
+    errors->push_back("algocopy: verify: cannot find '" + program +
+                      "' on PATH (set --verify-cmd or ALGOCOPY_VERIFY_CMD)");
+    return false;
+  }
+  std::error_code ec;
+  std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
+  if (ec) dir = std::filesystem::path(".");
+  const std::string stem =
+      "algocopy-verify-" + std::to_string(llvm::sys::Process::getProcessId());
+  const std::string src_path = toUtf8Path(dir / (stem + ".cpp"));
+  const std::string log_path = toUtf8Path(dir / (stem + ".log"));
+  {
+    std::ofstream out(pathOf(src_path), std::ios::binary | std::ios::trunc);
+    if (!out) {
+      errors->push_back("algocopy: verify: cannot write a temporary file");
+      return false;
+    }
+    out.write(code.data(), static_cast<std::streamsize>(code.size()));
+  }
+
+  std::vector<std::string> args;
+  args.push_back(program);
+  args.push_back("-std=" + opts.std_version);
+  args.push_back("-fsyntax-only");
+  args.push_back(src_path);
+  std::vector<llvm::StringRef> refs;
+  refs.reserve(args.size());
+  for (const std::string& a : args) refs.push_back(a);
+  std::vector<std::optional<llvm::StringRef>> redirects;
+  redirects.push_back(std::nullopt);
+  redirects.push_back(std::nullopt);
+  redirects.push_back(llvm::StringRef(log_path));
+  std::string exec_error;
+  bool failed = false;
+  const int rc = llvm::sys::ExecuteAndWait(program, refs, std::nullopt, redirects, 0, 0,
+                                           &exec_error, &failed);
+  std::string log = readAll(log_path);
+  std::filesystem::remove(pathOf(src_path), ec);
+  std::filesystem::remove(pathOf(log_path), ec);
+
+  if (failed || rc < 0 || rc == -2) {
+    errors->push_back("algocopy: verify: cannot run '" + program +
+                      "' (set --verify-cmd or ALGOCOPY_VERIFY_CMD)");
+    return false;
+  }
+  if (rc == 0) return true;
+  rewriteTempPath(log, src_path);
+  size_t pos = 0;
+  unsigned reported = 0;
+  while (pos <= log.size() && reported < 20) {
+    const size_t nl = log.find('\n', pos);
+    std::string line = log.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.find(" error: ") != std::string::npos) {
+      errors->push_back("algocopy: verify: " + line);
+      ++reported;
+    }
+    if (nl == std::string::npos) break;
+    pos = nl + 1;
+  }
+  if (reported == 0)
+    errors->push_back("algocopy: verify: '" + program +
+                      "' rejected the expanded code (exit " + std::to_string(rc) + ")");
+  return false;
 }
 
 }  // namespace algocopy

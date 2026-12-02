@@ -81,7 +81,10 @@ for (const name of cases) {
     if (err1) problems.push(err1);
 
     // expand
-    const commonArgs = ["-o", expandedFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...(config.args || [])];
+    // config.verify makes the tool re-check its own output with the same g++
+    // the harness uses, so the flag never depends on PATH.
+    const verifyArgs = config.verify ? ["--verify", "--verify-cmd", gxx] : [];
+    const commonArgs = ["-o", expandedFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...(config.args || [])];
     // config.stdin exercises the "--stdin" path: the same source arrives on stdin
     // instead of as a file argument, and must produce byte-identical output.
     const expandArgs = config.stdin ? ["--stdin", "--stdin-name", main, ...commonArgs] : [main, ...commonArgs];
@@ -93,7 +96,7 @@ for (const name of cases) {
     });
     if (config.stdin && expandRes.status === 0) {
       const viaFile = join(outDir, "expanded-file.cpp");
-      const fileRes = spawnSync(exe, [main, "-o", viaFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...(config.args || [])], { encoding: "utf8" });
+      const fileRes = spawnSync(exe, [main, "-o", viaFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...(config.args || [])], { encoding: "utf8" });
       if (fileRes.status !== 0) problems.push("file-mode expansion failed:\n" + fileRes.stderr);
       else if (existsSync(viaFile) && existsSync(expandedFile)) {
         if (readFileSync(viaFile, "utf8") !== readFileSync(expandedFile, "utf8"))

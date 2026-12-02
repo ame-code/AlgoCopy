@@ -99,6 +99,13 @@ void ValidSet::collectRoots(DeclContext* dc) {
       if (tag->isCompleteDefinition()) push(tag);
       continue;
     }
+    // 推导指引（`Box(const char*) -> Box<std::string>;`）在 AST 里是独立的声明，既不是
+    // 模板也不是普通函数，必须显式登记：它决定了 `Box b("...")` 推成哪个类型。这里
+    // 先挂起，等闭包算出它所服务的类模板是否存活后再决定（见 run()）。
+    if (const auto* dg = dyn_cast<CXXDeductionGuideDecl>(d)) {
+      if (!dg->isImplicit()) pending_.insert(dg->getCanonicalDecl());
+      continue;
+    }
     // Likewise, a template is not a root: templates are kept through the
     // references recorded on their family (see familyRoot()).
     if (isa<ClassTemplateDecl>(d) || isa<FunctionTemplateDecl>(d) || isa<VarTemplateDecl>(d) ||
@@ -178,6 +185,21 @@ void ValidSet::run() {
   while (changed) {
     changed = false;
     for (const Decl* decl : pending_) {
+      // 推导指引：只有它所服务的类模板家族存活时才需要输出。
+      if (const auto* guide = dyn_cast_or_null<CXXDeductionGuideDecl>(decl)) {
+        if (specs_.count(guide) != 0) continue;
+        const TemplateDecl* tmpl = guide->getDeducedTemplate();
+        if (tmpl == nullptr) continue;
+        const Decl* deduced = familyRoot(tmpl);
+        if (deduced == nullptr || valid_.count(deduced) == 0) continue;
+        specs_.insert(guide);
+        push(deduced);
+        // 指引本身也要进入保留集合：它的家族根就是它自己。
+        push(guide);
+        drain();
+        changed = true;
+        continue;
+      }
       const auto* spec = dyn_cast_or_null<ClassTemplateSpecializationDecl>(decl);
       if (spec == nullptr) continue;
       const Decl* canon = spec->getCanonicalDecl();

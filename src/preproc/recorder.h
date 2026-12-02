@@ -42,6 +42,16 @@ struct IncludeRecord {
   unsigned column = 0;
 };
 
+// One #pragma directive seen in a user file. 这类指令影响编译行为（#pragma GCC optimize、
+// #pragma GCC target、#pragma comment），但不对应任何声明，必须单独记录才能输出。
+struct PragmaRecord {
+  unsigned fid = 0;
+  unsigned offset = 0;
+  unsigned order = 0;
+  std::string text;  // 整行原文（含续行）
+  std::string name;  // pragma 之后的第一个标识符，用于识别 once/naming
+};
+
 // A byte range of a user file whose text preprocessing discarded
 // (a skipped #if branch, or a conditional directive line).
 struct MaskRange {
@@ -94,6 +104,9 @@ class Recorder : public clang::PPCallbacks {
   void SourceRangeSkipped(clang::SourceRange range,
                           clang::SourceLocation endif_loc) override;
 
+  void PragmaDirective(clang::SourceLocation loc,
+                       clang::PragmaIntroducerKind introducer) override;
+
   void MacroDefined(const clang::Token& name, const clang::MacroDirective* md) override;
   void MacroUndefined(const clang::Token& name, const clang::MacroDefinition& md,
                       const clang::MacroDirective* undef) override;
@@ -107,6 +120,7 @@ class Recorder : public clang::PPCallbacks {
   const std::map<unsigned, unsigned>& enterOrder() const { return enter_order_; }
   const std::vector<std::string>& errors() const { return errors_; }
   const std::vector<MaskRange>& masks() const { return masks_; }
+  const std::vector<PragmaRecord>& pragmas() const { return pragmas_; }
   const std::vector<std::string>& warnings() const { return warnings_; }
   unsigned fileCount() const { return static_cast<unsigned>(file_ids_.size()); }
 
@@ -125,6 +139,7 @@ class Recorder : public clang::PPCallbacks {
   std::vector<clang::FileID> file_ids_;
   std::vector<std::string> errors_;
   std::vector<MaskRange> masks_;
+  std::vector<PragmaRecord> pragmas_;
   std::vector<std::string> warnings_;
   std::set<std::string> warned_;
   std::set<unsigned> user_files_;

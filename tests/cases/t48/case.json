@@ -1,0 +1,7 @@
+{
+  "std": "c++23",
+  "mustContain": [
+    "operator<(const Item&",
+    "operator<(const Key&"
+  ]
+}

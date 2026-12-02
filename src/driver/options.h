@@ -20,6 +20,10 @@ struct Options {
   // When set, conditional directives are left untouched and the raw file
   // text is spliced together instead of trimming declarations.
   bool keep_conditions = false;
+  // 展开后再用目标编译器做一次语法检查（--verify），作为「展开前后等价」的兜底。
+  bool verify = false;
+  // --verify 用的编译器命令，空则取 ALGOCOPY_VERIFY_CMD，再退到 g++。
+  std::string verify_command;
   bool use_stdin = false;
   // Path reported for --stdin input, so quoted includes resolve relative to it.
   std::string stdin_name;

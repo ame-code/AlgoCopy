@@ -40,6 +40,10 @@ const exe = lib.findExecutable('', root);
 assert.ok(exe.endsWith('algocopy.exe') || exe.endsWith('algocopy'), exe);
 assert.deepStrictEqual(lib.buildArgs('m.cpp', { std: 'c++17', includePaths: ['i1'], defines: ['ONLINE_JUDGE'] }),
   ['m.cpp', '--std=c++17', '-Ii1', '-DONLINE_JUDGE']);
+// 新增的开关必须真的传到 CLI，否则用户在设置里勾了也不生效。
+assert.deepStrictEqual(
+  lib.buildArgs('m.cpp', { std: 'c++26', target: 'x86_64-w64-windows-gnu', keepConditions: true, verify: true }),
+  ['m.cpp', '--std=c++26', '--target=x86_64-w64-windows-gnu', '--keep-conditions', '--verify']);
 
 // --- executable resolution order: setting > ALGOCOPY_EXE > bundled > workspace build > PATH.
 const os = require('node:os');

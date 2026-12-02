@@ -83,8 +83,14 @@ std::string expandEnv(const std::string& in) {
   return out;
 }
 
+// 允许 c++17/c++20/c++23/c++26 以及等价的 gnu++NN 写法；前端本体接受更宽的
+// 取值，这里只挡住明显的拼写错误，避免把无效的 -std 传给 Clang 才报错。
 bool isValidStd(const std::string& value) {
-  return value == "c++17" || value == "c++20" || value == "c++23";
+  static const char* const kAllowed[] = {"c++17", "c++20", "c++23", "c++26",
+                                        "gnu++17", "gnu++20", "gnu++23", "gnu++26"};
+  for (const char* v : kAllowed)
+    if (value == v) return true;
+  return false;
 }
 }  // namespace
 
@@ -156,6 +162,18 @@ bool parseOptions(int argc, char** argv, Options& out) {
       out.std_version = value;
       continue;
     }
+    if (takeValue(argc, argv, i, arg, "--target", value)) {
+      out.target = value;
+      continue;
+    }
+    if (takeValue(argc, argv, i, arg, "--verify-cmd", value)) {
+      out.verify_command = value;
+      continue;
+    }
+    if (arg == "--verify") {
+      out.verify = true;
+      continue;
+    }
     if (!arg.empty() && arg[0] == '-') {
       out.error = "unknown option: " + arg;
       return false;
@@ -169,7 +187,7 @@ bool parseOptions(int argc, char** argv, Options& out) {
   }
   if (!isValidStd(out.std_version)) {
     out.error = "invalid --std value: " + out.std_version +
-                " (expected c++17, c++20 or c++23)";
+                " (expected c++17, c++20, c++23 or c++26)";
     return false;
   }
   for (std::string& dir : out.include_dirs) dir = expandEnv(dir);
@@ -184,11 +202,15 @@ void printUsage(const char* program) {
   std::printf("  -I, --include <dir>   add an include directory\n");
   std::printf("  -D, --define <name>   predefine a macro\n");
   std::printf("  -U, --undef <name>    undefine a macro\n");
-  std::printf("  --std=<ver>           c++17 (default), c++20, c++23\n");
-  std::printf("  --target=<triple>     target triple (default: autodetect via g++)\n");
+  std::printf("  --std=<ver>           c++17 (default), c++20, c++23, c++26\n");
+  std::printf("  --target=<triple>     target triple (default: autodetect via g++,\n");
+  std::printf("                        ALGOCOPY_TARGET overrides the autodetect)\n");
   std::printf("  -o, --output <file>   write to file (default: stdout)\n");
   std::printf("  --keep-conditions     keep #if/#ifdef structure and all code as-is\n");
   std::printf("  --no-default-defines  do not predefine ONLINE_JUDGE\n");
+  std::printf("  --verify              compile the result with g++ to check it\n");
+  std::printf("  --verify-cmd <cmd>    compiler used by --verify (default: g++,\n");
+  std::printf("                        or ALGOCOPY_VERIFY_CMD)\n");
   std::printf("  --version             print the version and exit\n");
   std::printf("  --stdin               read the main file from stdin\n");
   std::printf("  --stdin-name <path>   treat stdin as this file (relative #include)\n");

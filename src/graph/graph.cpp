@@ -62,7 +62,26 @@ bool GraphVisitor::TraverseDecl(Decl* d) {
 bool GraphVisitor::traverseContents(Decl* d) {
   if (const auto* cd = dyn_cast<ConceptDecl>(d))
     return TraverseStmt(cd->getConstraintExpr());
+  // static_assert 的条件表达式里可能引用 concept（static_assert(Addable<int>)），
+  // 它既不是语句上下文也不是函数体，只有显式处理才会记下这条引用。
+  if (const auto* sa = dyn_cast<StaticAssertDecl>(d))
+    return TraverseStmt(const_cast<Expr*>(sa->getAssertExpr()));
   if (const auto* fd = dyn_cast<FunctionDecl>(d)) {
+    // 用户写的自由运算符只能通过 ADL 被标准库算法找到（std::sort 走 std::less<void>、
+    // std::map 走 std::less、std::find 走 std::equal_to<void>），这些调用发生在系统头的
+    // 模板体内，遍历时被过滤掉。所以改为从「参数里的用户类型」指向该运算符：类型被保留，
+    // 它的运算符就跟着保留。成员运算符随类一起输出，不在此列。
+    if (fd->isOverloadedOperator() && !isa<CXXMethodDecl>(fd)) {
+      for (const ParmVarDecl* param : fd->parameters()) {
+        std::vector<const Decl*> types;
+        collectTypeDecls(param->getType(), types);
+        for (const Decl* t : types) {
+          const auto* rec = dyn_cast<CXXRecordDecl>(t);
+          if (rec == nullptr || !rec->isCompleteDefinition()) continue;
+          addEdge(rec, fd);
+        }
+      }
+    }
     if (const auto* clause = fd->getTrailingRequiresClause().ConstraintExpr)
       if (!TraverseStmt(const_cast<Expr*>(clause))) return false;
     if (fd->doesThisDeclarationHaveABody() && fd->isThisDeclarationADefinition())
@@ -76,15 +95,30 @@ bool GraphVisitor::traverseContents(Decl* d) {
   auto* td = dyn_cast<TemplateDecl>(d);
   if (!td) return true;
   // Default template arguments are part of the emitted text, so they count too.
+  // 模板参数上的约束（`template <Addable T>`、`template <class T> requires Addable<T>`）
+  // 同样是输出文本的一部分：交给基类遍历参数声明，才能访问到其中的 concept 引用。
   if (auto* params = td->getTemplateParameters()) {
-    for (unsigned i = 0; i < params->size(); ++i) {
-      if (auto* nt = dyn_cast<NonTypeTemplateParmDecl>(params->getParam(i))) {
-        traverseDeclaredType(nt);
-        if (!nt->hasDefaultArgument()) continue;
-        const TemplateArgument& arg = nt->getDefaultArgument().getArgument();
-        if (const Expr* init = arg.getAsExpr())
-          if (!TraverseStmt(const_cast<Expr*>(init))) return false;
+    // 参数的拥有者改记为模板本身：参数自己不在 valid 里，若边挂在参数上，
+    // 约束里引用的 concept 就永远不会被判为「被引用」。
+    const Decl* savedOwner = owner_;
+    owner_ = td->getCanonicalDecl();
+    const bool ok = [&] {
+      for (unsigned i = 0; i < params->size(); ++i) {
+        NamedDecl* param = params->getParam(i);
+        if (param == nullptr) continue;
+        if (!RecursiveASTVisitor::TraverseDecl(param)) return false;
       }
+      return true;
+    }();
+    owner_ = savedOwner;
+    if (!ok) return false;
+    // `template <class T> requires Addable<T>` 的约束挂在参数列表上，而不是函数上。
+    if (Expr* head = params->getRequiresClause()) {
+      const Decl* saved = owner_;
+      owner_ = td->getCanonicalDecl();
+      const bool okHead = TraverseStmt(head);
+      owner_ = saved;
+      if (!okHead) return false;
     }
   }
   Decl* inner = td->getTemplatedDecl();

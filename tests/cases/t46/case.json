@@ -1,0 +1,12 @@
+{
+  "std": "c++23",
+  "mustContain": [
+    "struct Edge { int to, w; } edges[MAXN]",
+    "int head[MAXN], ecnt",
+    "DECLARE_LIMIT(LIMIT_A, 7)",
+    "DECLARE_TABLE(table, 4)"
+  ],
+  "mustNotContain": [
+    "unused_fn"
+  ]
+}

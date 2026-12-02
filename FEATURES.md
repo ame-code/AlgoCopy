@@ -28,7 +28,16 @@
 - 语义根：类/结构/联合/枚举定义、有副作用的全局对象（非 constexpr 初始化或延迟初始化）、`[[maybe_unused]]` 与 `constructor`/`destructor` 属性函数。
 - 模板家族不是无条件语义根：家族整体按引用判定（任一成员被引用 → 全族保留；无引用 → 全族移除）；被保留成员会连带保留其外层类，避免 `Box<char>::value()` 存活而 `Box` 被删。
 - 用户为库模板写的特化（家族根在系统头，如 `std::formatter<Point>`、`std::tuple_size<reed::tuple<Ts...>>`）不自动成根：只有当它适配的用户类型/模板已被其它引用保留时才输出，否则随之裁掉。特化与它适配的类型互相牵连，无条件保留会把没人使用的类型（如只被适配器提到的 `reed::tuple`）钉在输出里。
+- 概念（`concept`）按引用保留：模板参数的约束（`template <Addable T>`）、头部约束（`template <class T> requires Addable<T>`）、`static_assert` 断言里的引用，以及函数体/`requires` 表达式里的 `ConceptReference` 都算引用。
+- 类模板推导指引（deduction guide）随其推导目标的模板家族一起判定：家族被保留则指引保留，否则一并裁掉。指引决定 `Box b("abcd")` 推导出 `Box<std::string>` 还是 `Box<const char*>`，漏掉会造成静默语义漂移。
+- 自由运算符（非成员、`operator<`/`operator==` 等）与形参类型绑定：只要形参涉及的类被保留，该运算符就保留。这是为 `std::sort`（`std::less<void>`）、`std::map`（`std::less`）、`std::find`（`std::equal_to<void>`）这类在系统头模板体内经 ADL 查找用户运算符的场景兜底——显式调用图里看不到这种引用。
 - 保守保留：所有类成员、`extern "C"` 块内符号、用户定义的 `std::formatter<T>` 特化（当用到 `std::format`/`print`/`println` 时）。
+
+### 声明的文本范围
+
+- 一条声明语句里有多个声明符（`struct Edge { int to, next; } e[MAXN];`、`int head[MAXN], ecnt;`）时整句保留，不会在第一个逗号处截断。
+- 由宏展开产生的声明（`DECLARE_TABLE(a, b)`、`DEF_ARRAY(...)`）按宏调用原样输出，不替换成展开后的名字，也不留下重复分号。
+- `#pragma GCC optimize(...)`、`#pragma GCC target(...)` 等用户写的 pragma 行按源位置保留；`#pragma once` 作为包含守卫被移除。
 
 ## 4. 条件编译
 
@@ -62,13 +71,18 @@ algocopy main.cpp -DLOCAL -DDEBUG -o local.cpp
 
 | 退出码 | 含义 | 例子 |
 | --- | --- | --- |
-| 2 | 命令行参数错误 | `invalid --std value: c++11 (expected c++17, c++20 or c++23)` |
+| 2 | 命令行参数错误 | `invalid --std value: c++11 (expected c++17, c++20, c++23 or c++26)` |
 | 1 | 解析/包含失败 | `a.cpp:1:10: error: 'nope.h' file not found`；`a.h:2:10: error: include cycle detected (unbounded expansion): a.h -> b.h -> a.h` |
+| 1 | `--verify` 未通过 | `algocopy: verify: expanded.cpp:12:3: error: ...`（展开结果没写盘） |
 
 ## 6. 已知边界
 
-- 语法级分析而非完整语义：仅通过重载决议或 ADL 才可见的函数可能被误判未使用（已用保守策略降低概率）。
+- 语法级分析而非完整语义：仅通过重载决议才可见的函数仍可能被误判未使用（已用保守策略降低概率）；
+  自由运算符按「参数中出现用户类型」建边，因此 `std::sort`/`std::map`/`std::find` 对自定义类型的 ADL 查找已覆盖，
+  但通过函数指针、虚函数派发或模板依赖名间接调用的函数不在覆盖范围内。
 - `--keep-conditions` 不裁剪任何代码。
 - 平台宏警告只提示、不自动改判：判定仍按解析时的目标平台执行。
 - 重复出现的同一个标准库头（如主文件与用户头都写 `#include <vector>`）只保留一行；`<cassert>` 例外。
 - 输出不包含 `#line` 指令，因此展开后行号与原始文件不同（对 OJ 提交无影响）。
+- `-v` 的声明计数只统计顶层（翻译单元 / 命名空间 / `extern "C"` 直属）的用户声明；完整类型定义一律保留，
+  因此「kept」偏大、「dropped」偏小是保守策略的体现，不代表某个成员函数被裁。

@@ -55,6 +55,12 @@ inline void collectTypeDecls(clang::QualType type, std::vector<const clang::Decl
     if (const auto* td = dt->getTemplateName().getAsTemplateDecl()) out.push_back(td);
     collectTypeDecls(dt->getDeducedType(), out, depth + 1);
   }
+  // 引用与指针在参数类型里很常见（`operator<(const Item&, const Item&)`），
+  // 只有剥掉这一层才能看到被引用的记录类型。
+  if (const auto* rt = ty->getAs<clang::ReferenceType>())
+    collectTypeDecls(rt->getPointeeType(), out, depth + 1);
+  if (const auto* pt = ty->getAs<clang::PointerType>())
+    collectTypeDecls(pt->getPointeeType(), out, depth + 1);
   if (const auto* ft = ty->getAs<clang::FunctionProtoType>()) {
     collectTypeDecls(ft->getReturnType(), out, depth + 1);
     for (clang::QualType p : ft->param_types()) collectTypeDecls(p, out, depth + 1);
