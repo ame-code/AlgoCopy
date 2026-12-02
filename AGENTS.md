@@ -28,7 +28,7 @@ AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展
 - 最近一次完整验证为 2026-12-02，回归 **54/54**，插件冒烟通过。普通正例依次编译原始文件与展开文件，再对同一输入比较 stdout 和退出码。负例检查诊断及失败时的输出行为。
 - `t43` 覆盖空元组 CTAD、类模板依赖和 `using` 声明。`t44` 覆盖 `std::ranges`、`std::views` 的命名空间别名。`t45` 覆盖「未被使用的库模板特化随适配类型一起被裁」。`t46` 覆盖多声明符与宏生成声明，`t47` 覆盖 concept 与推导指引，`t48` 覆盖 ADL 自由运算符，`t49` 覆盖 `#pragma GCC` 行保留，`t50` 覆盖 C++26，`t51` 覆盖 `--verify`，`t52` 覆盖匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍，`t53` 覆盖未被引用的类型定义随引用图裁掉，`t54` 覆盖 `--line-directives` 的 `#line` 行号，`t55` 覆盖 `--stats-json` 的统计输出，`t56` 覆盖 `--watch` 缺少 `-o` 的负例。
 - 2026-12-02 的修复还让 `--target` 真正生效、`--std` 接受 c++26 与 gnu++ 写法、`-v` 同时报告保留与裁掉的声明数，VS Code 插件补上 `algocopy.target`/`keepConditions`/`verify` 三个设置。改动规则时用最小用例先验证展开前后可编译且行为一致。
-- `dist/algocopy-0.1.0.vsix`（23.4 MB）与 `dist/algocopy-0.1.0-win64.zip`（47.3 MB）于 2026-12-02 重新打包，包含本文件记录的全部修复。已用 `code --install-extension .\dist\algocopy-0.1.0.vsix --force` 覆盖安装，安装目录 `%USERPROFILE%\.vscode\extensions\algocopy.algocopy-0.1.0` 内嵌 CLI 的 SHA256 与 `build/algocopy.exe` 一致（`89B2095B…62B36D`），`bin\clang-resource` 共 322 个文件。改代码后必须重跑两个打包脚本并重装，否则用户仍在跑旧 CLI。
+- `dist/algocopy-0.1.0.vsix`（24.1 MB）与 `dist/algocopy-0.1.0-win64.zip`（48.0 MB）于 2026-12-02 重新打包，包含本文件记录的全部修复。已用 `code --install-extension .\dist\algocopy-0.1.0.vsix --force` 覆盖安装，安装目录 `%USERPROFILE%\.vscode\extensions\algocopy.algocopy-0.1.0` 内嵌 CLI 的 SHA256 与 `build/algocopy.exe` 一致（`4ABC5128…EAF733`），`bin\clang-resource` 共 322 个文件。改代码后必须重跑两个打包脚本并重装，否则用户仍在跑旧 CLI。
 
 ## 构建、测试与打包
 
