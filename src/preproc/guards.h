@@ -87,8 +87,19 @@ inline HeaderGuard scanHeaderGuard(const std::string& path) {
 
 // 结果会缓存：翻译单元里每一行 include 都会去探测同一个系统头，
 // 不缓存的话每次探测都要重扫整个文件。
-inline HeaderGuard headerGuardOf(const std::string& path) {
+//
+// 缓存是进程级的，所以 `--watch` 在同一进程里反复展开时必须显式清空：
+// 否则把「有守卫的头」改成「无守卫的头」后，重复包含判断仍停在第一轮的结论上。
+// 放在独立函数里，clear 和 headerGuardOf 才拿到同一份缓存。
+inline std::map<std::string, HeaderGuard>& headerGuardCache() {
   static std::map<std::string, HeaderGuard> cache;
+  return cache;
+}
+
+inline void clearHeaderGuardCache() { headerGuardCache().clear(); }
+
+inline HeaderGuard headerGuardOf(const std::string& path) {
+  std::map<std::string, HeaderGuard>& cache = headerGuardCache();
   const auto it = cache.find(path);
   if (it != cache.end()) return it->second;
   const HeaderGuard guard = scanHeaderGuard(path);

@@ -34,6 +34,7 @@
 #include "driver/diagnostic.h"
 #include "driver/pch.h"
 #include "graph/graph.h"
+#include "preproc/guards.h"
 #include "preproc/recorder.h"
 #include "render/render.h"
 #include "vfs/filebytes.h"
@@ -437,9 +438,12 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
     return result;
   }
 
-  // `--watch` 在同一个进程里反复走这条路径。FileStore 是进程级缓存且永不失效，
-  // 不清空的话第二次展开会复用第一轮读到的头文件字节，头文件的改动会静默丢失。
+  // `--watch` 在同一个进程里反复走这条路径，而下面两个缓存都是进程级的且永不失效：
+  //   - FileStore 存文件字节，不清空的话第二次展开会复用第一轮的头文件内容；
+  //   - 守卫缓存存「这个头有没有 #pragma once / #ifndef 守卫」，
+  //     不清空的话把有守卫的头改成无守卫后，重复包含判断仍停在旧结论上。
   algocopy::FileStore::instance().clear();
+  clearHeaderGuardCache();
 
   std::string main_path;
   std::string main_text;

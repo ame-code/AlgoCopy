@@ -1,0 +1,11 @@
+{
+  "std": "c++17",
+  "watch": {
+    "editFile": "g.h",
+    "replace": "#pragma once\n",
+    "with": "",
+    "expectBefore": "define GV",
+    "expectAfter": "define GV",
+    "countOf": { "text": "define GV", "before": 1, "after": 2 }
+  }
+}

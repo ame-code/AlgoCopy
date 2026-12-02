@@ -36,11 +36,16 @@ async function waitFor(predicate, timeoutMs, intervalMs = 100) {
   }
 }
 
-// 展开一次、拿到输出文本。watch 用例要对比「改文件前后的输出」，所以单独抽出来。
-function expandOnce(main, extraArgs, outFile) {
-  rmSync(outFile, { force: true });
-  const res = spawnSync(exe, [main, "-o", outFile, ...extraArgs], { encoding: "utf8" });
-  return { status: res.status, stderr: res.stderr || "", body: existsSync(outFile) ? readFileSync(outFile, "utf8") : "" };
+// 把用例目录整个复制到目标目录，返回副本路径。
+// watch 用例必须在副本上跑：就地改仓库里的源文件，被打断就会留下脏文件。
+function copyCaseDir(from, to) {
+  rmSync(to, { recursive: true, force: true });
+  mkdirSync(to, { recursive: true });
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    copyFileSync(join(from, entry.name), join(to, entry.name));
+  }
+  return to;
 }
 
 const cases = readdirSync(casesDir).filter((name) => statSync(join(casesDir, name)).isDirectory()).sort();
@@ -93,40 +98,62 @@ for (const name of cases) {
     // watch 用例：起一个常驻 --watch，改头文件，确认输出真的跟着更新。
     // 它不是三阶段验证的替代品，只补「同一进程反复展开」这条路径。
     if (config.watch) {
-      mkdirSync(outDir, { recursive: true });
-      const outFile = join(outDir, "expanded.cpp");
+      // 整个用例目录先复制到 tests/out/<case>/ 再跑：
+      //   - 不就地改仓库里的源文件，Ctrl+C / CI 超时打断也不会留下脏文件；
+      //   - 复制来的副本是干净的，上一轮残留的 expanded.cpp 不会让等待条件立刻成立。
+      // 曾经因为「不清产物 + 等文件存在」而假通过：第二次跑回归时产物还在，
+      // 改头文件发生在子进程首轮展开之前，首轮读到的本来就是新内容。
+      const copy = copyCaseDir(dir, outDir);
+      const copyMain = join(copy, "main.cpp");
+      const outFile = join(copy, "expanded.cpp");
       const extra = ["--std=" + std, ...defines.map((d) => "-D" + d), ...(config.args || [])];
-      const child = spawn(exe, [main, "-o", outFile, ...extra, "--watch"], {
-        cwd: dir,
+      const child = spawn(exe, [copyMain, "-o", outFile, ...extra, "--watch"], {
+        cwd: copy,
         stdio: ["ignore", "ignore", "pipe"],
       });
       let log = "";
-      let headerBackup = null;
       child.stderr.on("data", (chunk) => { log += chunk; });
       try {
-        if (!(await waitFor(() => existsSync(outFile), 60000))) {
-          problems.push("--watch produced no output within 60s:\n" + log);
+        // 等到首轮真的跑完（stderr 打出 watching），而不是等文件出现——
+        // 文件可能是上一轮留下的，那样改动就跑到首轮展开前面去了。
+        if (!(await waitFor(() => log.includes("watching "), 60000))) {
+          problems.push("--watch never reported it started within 60s:\n" + log);
+        } else if (!existsSync(outFile)) {
+          problems.push("--watch reported start but wrote no output:\n" + log);
         } else {
+          // 判定条件可以是「出现某段文本」，也可以是「某段文本出现 N 次」——
+          // 守卫缓存那条缺陷只体现在次数上（1 次 vs 2 次）。
+          const countOf = (text, needle) => text.split(needle).length - 1;
+          const reached = (text) => {
+            if (config.watch.countOf) {
+              return countOf(text, config.watch.countOf.text) === config.watch.countOf.after;
+            }
+            return text.includes(config.watch.expectAfter);
+          };
           const before = readFileSync(outFile, "utf8");
-          const header = join(dir, config.watch.editFile);
-          // 用例目录里的源文件属于仓库内容，改完必须还原，否则回归会把工作区弄脏。
-          headerBackup = { path: header, text: readFileSync(header, "utf8") };
-          // 改头文件后必须看到新内容；看不到说明读的是缓存。
-          const marker = "watch-marker-" + Date.now();
-          writeFileSync(header, headerBackup.text.replace(config.watch.replace, config.watch.with + marker));
-          const ok = await waitFor(() => {
-            if (!existsSync(outFile)) return false;
-            return readFileSync(outFile, "utf8").includes(marker);
-          }, 90000);
-          if (!ok) {
-            problems.push("--watch did not pick up the header change (still stale after 90s):\n" +
-                          "--- before ---\n" + before + "\n--- after ---\n" +
-                          (existsSync(outFile) ? readFileSync(outFile, "utf8") : "<missing>") + "\n--- log ---\n" + log);
+          // 首轮输出的必须是改之前的内容，否则「改后能看到新内容」证明不了任何事。
+          const beforeOk = config.watch.countOf
+            ? countOf(before, config.watch.countOf.text) === config.watch.countOf.before
+            : before.includes(config.watch.expectBefore);
+          if (!beforeOk) {
+            problems.push("first output is not the pre-edit state, so the staleness check would be meaningless:\n" + before);
+          } else {
+            const header = join(copy, config.watch.editFile);
+            const text = readFileSync(header, "utf8");
+            writeFileSync(header, text.replace(config.watch.replace, config.watch.with));
+            const ok = await waitFor(() => {
+              if (!existsSync(outFile)) return false;
+              return reached(readFileSync(outFile, "utf8"));
+            }, 90000);
+            if (!ok) {
+              problems.push("--watch did not pick up the header change (still stale after 90s):\n" +
+                            "--- before ---\n" + before + "\n--- after ---\n" +
+                            (existsSync(outFile) ? readFileSync(outFile, "utf8") : "<missing>") + "\n--- log ---\n" + log);
+            }
           }
         }
       } finally {
         child.kill();
-        if (headerBackup !== null) writeFileSync(headerBackup.path, headerBackup.text);
       }
       if (problems.length === 0) {
         passed += 1;
