@@ -18,16 +18,16 @@ AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展
 
 - CLI 支持 `-I`、`-D`、`-U`、`--std=c++17|c++20|c++23`、`--target`、文件或 stdin 输入，以及 stdout 或 `-o` 输出。默认显式宏集为 `ONLINE_JUDGE`，支持 `--no-default-defines`。解析失败会返回非零退出码并报告文件及行号。
 - 用户头文件按包含顺序内联。守卫和 `#pragma once` 防止重复展开，无守卫头按实际预处理行为保留有意义的重复包含，无界包含环报错。系统头通过 `#include` 保留。已由先前 include 提供且有守卫的系统头可去重，`<cassert>` 和 `<assert.h>` 保留重包含语义。
-- 默认只输出启用的条件分支，并裁剪未引用的自由函数、可安全移除的变量、模板家族及宏。被保留的类保留其成员，命名空间递归裁剪。`--keep-conditions` 保留所有分支与声明，走独立的 include 拼接路径。
+- 默认只输出启用的条件分支，并裁剪未引用的自由函数、可安全移除的变量、类型定义、模板家族及宏。根集合只有 `main`、有副作用的全局对象和 `[[maybe_unused]]`/`constructor`/`destructor` 函数；类、结构、联合、枚举与别名不在其中，没人引用就整段消失。被保留的类保留其成员，命名空间递归裁剪。`--keep-conditions` 保留所有分支与声明，走独立的 include 拼接路径。
 - VS Code 提供 `Ctrl+Shift+C`、命令面板和编辑器右键菜单。主要设置是 `algocopy.includePaths`、`algocopy.defines`、`algocopy.undefines`、`algocopy.std` 和 `algocopy.executablePath`。失败时查看 AlgoCopy 输出面板的实际 CLI 参数和完整诊断。
 - PCH 加速主文件开头连续的系统 include 前缀，按 Clang 版本、target、语言标准、宏、搜索路径和前缀等配置复用。Windows 缓存默认位于 `%LOCALAPPDATA%/AlgoCopy/pch`。设置 `ALGOCOPY_NO_PCH=1` 可排查缓存相关差异。
 
 ## 验证与交付快照
 
-- 最近一次完整验证为 2026-12-02，回归 **49/49**，插件冒烟通过。普通正例依次编译原始文件与展开文件，再对同一输入比较 stdout 和退出码。负例检查诊断及失败时的输出行为。
-- `t43` 覆盖空元组 CTAD、类模板依赖和 `using` 声明。`t44` 覆盖 `std::ranges`、`std::views` 的命名空间别名。`t45` 覆盖「未被使用的库模板特化随适配类型一起被裁」。`t46` 覆盖多声明符与宏生成声明，`t47` 覆盖 concept 与推导指引，`t48` 覆盖 ADL 自由运算符，`t49` 覆盖 `#pragma GCC` 行保留，`t50` 覆盖 C++26，`t51` 覆盖 `--verify`。
+- 最近一次完整验证为 2026-12-02，回归 **51/51**，插件冒烟通过。普通正例依次编译原始文件与展开文件，再对同一输入比较 stdout 和退出码。负例检查诊断及失败时的输出行为。
+- `t43` 覆盖空元组 CTAD、类模板依赖和 `using` 声明。`t44` 覆盖 `std::ranges`、`std::views` 的命名空间别名。`t45` 覆盖「未被使用的库模板特化随适配类型一起被裁」。`t46` 覆盖多声明符与宏生成声明，`t47` 覆盖 concept 与推导指引，`t48` 覆盖 ADL 自由运算符，`t49` 覆盖 `#pragma GCC` 行保留，`t50` 覆盖 C++26，`t51` 覆盖 `--verify`，`t52` 覆盖匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍，`t53` 覆盖未被引用的类型定义随引用图裁掉。
 - 2026-12-02 的修复还让 `--target` 真正生效、`--std` 接受 c++26 与 gnu++ 写法、`-v` 同时报告保留与裁掉的声明数，VS Code 插件补上 `algocopy.target`/`keepConditions`/`verify` 三个设置。改动规则时用最小用例先验证展开前后可编译且行为一致。
-- `build/algocopy.exe` 与 2026-11-23 生成的 `dist/algocopy-0.1.0.vsix` 对应当前修复。本机 VS Code 已覆盖安装，安装目录内嵌 CLI 与构建产物的哈希一致。现有 `dist/algocopy-0.1.0-win64.zip` 日期较早，仍待重新打包以包含最新修复。
+- `dist/algocopy-0.1.0.vsix` 与 `dist/algocopy-0.1.0-win64.zip` 都是 2026-11-23 的旧产物，不含 `--target`/`--verify`、C++26、多声明符与根集合收敛等修复；本机 VS Code 已装的是旧包里内嵌的 CLI。需要重新执行 `scripts/package-vsix.ps1` 与 `scripts/package.ps1` 才能分发。
 
 ## 构建、测试与打包
 
