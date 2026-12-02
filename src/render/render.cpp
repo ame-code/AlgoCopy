@@ -31,6 +31,9 @@ constexpr char kSpace = static_cast<char>(0x20);
 
 struct Piece {
   unsigned offset = 0;
+  // 片段覆盖的源码区间 [offset, end)。只有声明片段才填，用于识别同一条语句被多个声明
+  // 重复覆盖的情况（`typedef struct { ... } X;` 里的匿名 RecordDecl 与 TypedefDecl）。
+  unsigned end = 0;
   unsigned child = 0;
   std::string text;
   bool block = false;  // keep a blank line before this piece
@@ -311,7 +314,32 @@ class Renderer {
 };
 
 void Renderer::addPiece(unsigned fid, const Piece& piece) {
-  pieces_[fid].push_back(piece);
+  Pieces& list = pieces_[fid];
+  // 一条声明语句可能被多个声明各自覆盖一段：`typedef struct { ... } X;` 里的匿名
+  // RecordDecl 与 TypedefDecl 起点不同、终点却是同一个分号，各自切出一段互相重叠的
+  // 文本，原样输出等于把同一条语句写两遍（`<unnamed struct> X` 重复定义直接编译报错）。
+  // 所以只保留覆盖面更大的那一段：被已有片段完全包住的新片段丢弃，反过来则替换掉被
+  // 包住的旧片段。花括号片段与 #include 片段不带区间，不参与这项比较。
+  if (piece.child == 0 && piece.end > piece.offset) {
+    bool skip = false;
+    for (auto it = list.begin(); it != list.end();) {
+      if (it->child != 0 || it->end <= it->offset) {
+        ++it;
+        continue;
+      }
+      if (it->offset <= piece.offset && piece.end <= it->end) {
+        skip = true;
+        break;
+      }
+      if (piece.offset <= it->offset && it->end <= piece.end) {
+        it = list.erase(it);
+        continue;
+      }
+      ++it;
+    }
+    if (skip) return;
+  }
+  list.push_back(piece);
 }
 
 unsigned Renderer::fidOf(SourceLocation loc) const {
@@ -361,6 +389,7 @@ bool Renderer::declText(const Decl* d, Piece& out, SourceLocation begin_override
   const unsigned macro_end = from_macro ? macroInvocationEnd(buf, off) : off;
   if (macro_end > off) {
     out.offset = off;
+    out.end = macro_end;
     out.child = 0;
     const auto found = masks_.find(Recorder::hashOf(fid));
     const std::vector<std::pair<unsigned, unsigned>> no_cuts;
@@ -396,6 +425,7 @@ bool Renderer::declText(const Decl* d, Piece& out, SourceLocation begin_override
   if (semi_end > end_off) end_off = semi_end;
   if (end_off <= off) return false;
   out.offset = off;
+  out.end = end_off;
   out.child = 0;
   const auto found = masks_.find(Recorder::hashOf(fid));
   const std::vector<std::pair<unsigned, unsigned>> no_cuts;

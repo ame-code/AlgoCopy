@@ -101,7 +101,7 @@ E:/work/cpp/A.cpp:28:23: note: in instantiation of function template specializat
 ## 测试
 
 ```
-node tests/run_tests.mjs        # 49 个用例的三阶段验证
+node tests/run_tests.mjs        # 51 个用例的三阶段验证
 node extensions/vscode/test/smoke.cjs
 ```
 
@@ -110,7 +110,8 @@ node extensions/vscode/test/smoke.cjs
 多路径包含同一头文件、宏依赖顺序、条件编译（含函数体内）、嵌套命名空间、`using namespace`、无守卫循环包含（负例）、
 守卫循环包含、`<bits/stdc++.h>` 压力用例、用户头间接引入 `<format>`/`<string>`、空元组 CTAD 与依赖名、
 `std::ranges` 命名空间别名、未被使用的库模板特化、多声明符与宏生成声明、concept 与推导指引、ADL 自由运算符、
-`#pragma GCC optimize/target`、C++26 包索引、`--verify` 自校验。
+`#pragma GCC optimize/target`、C++26 包索引、`--verify` 自校验、
+未被引用的类型定义随引用图一起被裁、匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍。
 
 ## 打包
 

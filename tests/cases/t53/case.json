@@ -1,0 +1,12 @@
+{
+  "std": "c++23",
+  "mustContain": ["struct Used"],
+  "mustNotContain": [
+    "Unused {",
+    "NeverConstructed",
+    "OldColor",
+    "UnusedUnion",
+    "UnusedAlias",
+    "UnusedTemplate"
+  ]
+}

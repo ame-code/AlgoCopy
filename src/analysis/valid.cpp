@@ -68,10 +68,13 @@ void collectAdaptedDecls(const TemplateArgument& arg, std::vector<const Decl*>& 
 
 void ValidSet::addRoots() { collectRoots(tu_); }
 
-// Types, templates and objects with dynamic initialization survive even when
-// nothing refers to them: the task requires classes and templates to be kept,
-// and a global object's constructor may have side effects that cannot be
-// proven absent by reachability alone.
+// 根集合只有三类：main 本身、带 maybe_unused/constructor/destructor 的函数，以及可能
+// 带副作用的全局对象。类型、模板、typedef 都不是根——它们只在被引用时才存活，由引用边
+// 决定（见 push()）。
+//
+// 全局对象之所以成根：它的构造函数可能有编译期无法证明不存在的副作用，仅靠可达性判断
+// 会把它错误裁掉。反之，`constexpr int N = 10;` 这类纯常量初始化没有副作用，可以随引用
+// 一起消失。
 void ValidSet::collectRoots(DeclContext* dc) {
   if (!dc) return;
   for (Decl* d : dc->decls()) {
@@ -96,7 +99,8 @@ void ValidSet::collectRoots(DeclContext* dc) {
         }
         continue;
       }
-      if (tag->isCompleteDefinition()) push(tag);
+      // 普通类型定义不是根：类、结构体、union、enum 只要没人引用，就和它的成员一起裁掉。
+      // 早先这里无条件 `push(tag)`，导致头文件里每个类型都被强行留在展开结果里。
       continue;
     }
     // 推导指引（`Box(const char*) -> Box<std::string>;`）在 AST 里是独立的声明，既不是

@@ -25,7 +25,8 @@
 从 `main`（以及若干语义根）出发，沿 AST 引用边做可达性分析：
 
 - 边来源：`DeclRefExpr`、`MemberExpr`、`CallExpr` 的被调函数、`CXXConstructExpr`、类型转换、类型声明引用、父声明与模板主模板。
-- 语义根：类/结构/联合/枚举定义、有副作用的全局对象（非 constexpr 初始化或延迟初始化）、`[[maybe_unused]]` 与 `constructor`/`destructor` 属性函数。
+- 语义根：`main`、有副作用的全局对象（非 constexpr 初始化或延迟初始化）、`[[maybe_unused]]` 与 `constructor`/`destructor` 属性函数。
+- 类型定义不是语义根：类、结构体、联合、枚举、`typedef`/`using` 别名只在被引用时保留，没人引用就整段裁掉，连同它的成员。这避免了「头文件里每个类型都被钉在输出里」；只留下被真正用到的部分。
 - 模板家族不是无条件语义根：家族整体按引用判定（任一成员被引用 → 全族保留；无引用 → 全族移除）；被保留成员会连带保留其外层类，避免 `Box<char>::value()` 存活而 `Box` 被删。
 - 用户为库模板写的特化（家族根在系统头，如 `std::formatter<Point>`、`std::tuple_size<reed::tuple<Ts...>>`）不自动成根：只有当它适配的用户类型/模板已被其它引用保留时才输出，否则随之裁掉。特化与它适配的类型互相牵连，无条件保留会把没人使用的类型（如只被适配器提到的 `reed::tuple`）钉在输出里。
 - 概念（`concept`）按引用保留：模板参数的约束（`template <Addable T>`）、头部约束（`template <class T> requires Addable<T>`）、`static_assert` 断言里的引用，以及函数体/`requires` 表达式里的 `ConceptReference` 都算引用。
@@ -84,5 +85,5 @@ algocopy main.cpp -DLOCAL -DDEBUG -o local.cpp
 - 平台宏警告只提示、不自动改判：判定仍按解析时的目标平台执行。
 - 重复出现的同一个标准库头（如主文件与用户头都写 `#include <vector>`）只保留一行；`<cassert>` 例外。
 - 输出不包含 `#line` 指令，因此展开后行号与原始文件不同（对 OJ 提交无影响）。
-- `-v` 的声明计数只统计顶层（翻译单元 / 命名空间 / `extern "C"` 直属）的用户声明；完整类型定义一律保留，
-  因此「kept」偏大、「dropped」偏小是保守策略的体现，不代表某个成员函数被裁。
+- `-v` 的声明计数只统计顶层（翻译单元 / 命名空间 / `extern "C"` 直属）的用户声明，不统计类成员；
+  类型定义现在也参与判定，未被引用的类会出现在 dropped 里。
