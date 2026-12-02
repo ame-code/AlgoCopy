@@ -127,6 +127,13 @@ powershell -File scripts\package.ps1  :: 产出 dist\algocopy-0.1.0-win64.zip
 ```bat
 powershell -File scripts\package-vsix.ps1   :: 产出 dist\algocopy-0.1.0.vsix（约 23MB）
 ```
+
+改完代码后必须重新打包并覆盖安装，否则插件仍在跑旧包里内嵌的 CLI：
+
+```bat
+code --install-extension .\dist\algocopy-0.1.0.vsix --force
+```
+
 ## 已知边界
 
 - 采用语法级（AST 引用）分析而非完整语义分析：仅通过重载决议选中、或仅靠 ADL 找到的函数可能被误判为未使用。模板家族整体保留、类成员一律保留等保守策略降低了误删概率。
