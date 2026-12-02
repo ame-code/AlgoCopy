@@ -8,8 +8,7 @@
 
 namespace algocopy {
 
-// The toolchain the CLI parses with is autodetected; only the directories
-// given on the command line are added on top of it.
+// CLI 解析所用的工具链是自动探测的；只有命令行给出的目录会叠加在它之上。
 
 namespace {
 
@@ -17,7 +16,7 @@ bool startsWith(const std::string& s, const char* prefix) {
   return s.rfind(prefix, 0) == 0;
 }
 
-// Accepts both --name=value and --name value.
+// 同时接受 --name=value 与 --name value 两种写法。
 bool takeValue(int argc, char** argv, int& i, const std::string& arg,
                const char* long_name, std::string& out) {
   const std::string eq = std::string(long_name) + "=";
@@ -33,7 +32,7 @@ bool takeValue(int argc, char** argv, int& i, const std::string& arg,
   return false;
 }
 
-// Expands ${NAME}, $NAME and %NAME% from the environment and a leading ~.
+// 展开环境变量里的 ${NAME}、$NAME 与 %NAME%，以及开头的 ~。
 std::string expandEnv(const std::string& in) {
   const char* home = std::getenv("HOME");
   if (!home) home = std::getenv("USERPROFILE");
@@ -108,6 +107,18 @@ bool parseOptions(int argc, char** argv, Options& out) {
     }
     if (arg == "-v" || arg == "--verbose") {
       out.verbose = true;
+      continue;
+    }
+    if (arg == "--stats-json") {
+      out.stats_json = true;
+      continue;
+    }
+    if (arg == "--line-directives") {
+      out.line_directives = true;
+      continue;
+    }
+    if (arg == "--watch") {
+      out.watch = true;
       continue;
     }
     if (arg == "--keep-conditions") {
@@ -214,6 +225,9 @@ void printUsage(const char* program) {
   std::printf("  --version             print the version and exit\n");
   std::printf("  --stdin               read the main file from stdin\n");
   std::printf("  --stdin-name <path>   treat stdin as this file (relative #include)\n");
+  std::printf("  --line-directives     emit #line directives so errors point at the source\n");
+  std::printf("  --stats-json          print one JSON line of statistics to stderr\n");
+  std::printf("  --watch               re-expand when the input or a header changes (needs -o)\n");
   std::printf("  -v, --verbose         print statistics\n");
   std::printf("  -h, --help            show this help\n");
 }

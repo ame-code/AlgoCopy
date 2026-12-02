@@ -46,6 +46,11 @@ algocopy [options] --stdin
   --verify               展开后调用 g++ 做一次语法检查，失败则不写输出
   --verify-cmd <cmd>     --verify 使用的编译器（默认 g++，
                          或 ALGOCOPY_VERIFY_CMD）
+  --stats-json           往 stderr 打一行 JSON：参与展开的文件、保留/裁掉的
+                         声明数、字节数（给编辑器与 CI 解析用）
+  --line-directives      在每个片段前插入 #line，展开后报错仍指回源文件与行号
+  --watch                监听主文件与所有参与展开的头文件，变化即重新展开
+                         （必须配合 -o）
   --stdin                从标准输入读主文件
   --stdin-name <path>    --stdin 时按该路径解析（相对 #include、诊断里的文件名）
   --version              打印版本
@@ -101,7 +106,7 @@ E:/work/cpp/A.cpp:28:23: note: in instantiation of function template specializat
 ## 测试
 
 ```
-node tests/run_tests.mjs        # 51 个用例的三阶段验证
+node tests/run_tests.mjs        # 54 个用例的三阶段验证
 node extensions/vscode/test/smoke.cjs
 ```
 
@@ -111,7 +116,8 @@ node extensions/vscode/test/smoke.cjs
 守卫循环包含、`<bits/stdc++.h>` 压力用例、用户头间接引入 `<format>`/`<string>`、空元组 CTAD 与依赖名、
 `std::ranges` 命名空间别名、未被使用的库模板特化、多声明符与宏生成声明、concept 与推导指引、ADL 自由运算符、
 `#pragma GCC optimize/target`、C++26 包索引、`--verify` 自校验、
-未被引用的类型定义随引用图一起被裁、匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍。
+未被引用的类型定义随引用图一起被裁、匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍、
+`--line-directives` 的 `#line` 行号、`--stats-json` 的统计输出、`--watch` 缺少 `-o` 的负例。
 
 ## 打包
 

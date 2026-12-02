@@ -13,7 +13,7 @@ namespace algocopy {
 
 using EdgeMap = llvm::DenseMap<const clang::Decl*, llvm::DenseSet<const clang::Decl*>>;
 
-// Declaration-level reachability closure starting from main().
+// 从 main() 出发、在声明层面计算可达闭包。
 class ValidSet {
  public:
   ValidSet(const EdgeMap& edges, clang::TranslationUnitDecl* tu, clang::ASTContext& ctx);

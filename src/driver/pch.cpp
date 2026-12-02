@@ -36,8 +36,8 @@ std::string trimChars(const std::string& s) {
 
 bool startsWith(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
 
-// "#include <vector>" (optionally spaced) but not the quoted form: user headers
-// stay out of the prefix because their content must be rendered by us.
+// 形如 "#include <vector>"（中间可以有空格），但不接受引号形式：用户头文件
+// 不进前缀，因为它们的内容必须由我们自己渲染。
 bool isAngledInclude(const std::string& line) {
   if (line.empty() || line[0] != '#') return false;
   size_t i = 1;
@@ -90,11 +90,11 @@ std::string cacheDir() {
   return out;
 }
 
-// GeneratePCHAction honours FrontendOpts.OutputFile; the tooling layer drops
-// "-o" from the command line, so the output path is set on the invocation
-// instead. Without it the PCH would land on stdout.
-// Collects every file the prefix opens: those headers are already loaded when a
-// later run loads the PCH, so their include lines must be treated as repeats.
+// GeneratePCHAction 认的是 FrontendOpts.OutputFile；tooling 层会从命令行里
+// 删掉 "-o"，所以改为直接在 invocation 上设置输出路径。
+// 否则 PCH 会被写到 stdout 上。
+// 收集前缀打开过的每一个文件：后续某次运行加载该 PCH 时这些头已经是加载好的，
+// 因此它们的 include 行必须当作重复包含处理。
 class EnterCollector : public clang::PPCallbacks {
  public:
   EnterCollector(clang::SourceManager& sm, std::set<std::string>* out)
@@ -153,8 +153,8 @@ class PchActionFactory : public clang::tooling::FrontendActionFactory {
   std::set<std::string>* entered_;
 };
 
-// Collects the errors that made PCH generation fail; they end up in the .fail
-// file so a broken cache can be diagnosed without a debug build.
+// 收集导致 PCH 生成失败的错误；它们会写进 .fail 文件，
+// 这样缓存坏掉时不带调试构建也能定位原因。
 class SilentDiag : public clang::DiagnosticConsumer {
  public:
   void HandleDiagnostic(clang::DiagnosticsEngine::Level level,
@@ -181,8 +181,8 @@ void removeFile(const std::string& path) {
   if (!path.empty()) llvm::sys::fs::remove(path);
 }
 
-// Keeps the cache small: three entries cover the usual (debug/OJ, c++17/23)
-// combinations without letting 30MB files accumulate.
+// 让缓存不膨胀：三条记录就够覆盖常见的（调试/评测机、c++17/23）组合，
+// 又不会积累出一堆 30MB 的文件。
 void pruneCache(const std::string& dir, const std::string& keep) {
   std::error_code ec;
   std::vector<std::pair<std::filesystem::file_time_type, std::string>> entries;
@@ -219,7 +219,7 @@ std::string leadingSystemIncludes(const std::string& text) {
     const std::string raw = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
     const std::string line = trimChars(raw);
     if (line.empty() || startsWith(line, "//")) {
-      // Leading comments and blank lines carry no preprocessor state.
+      // 开头处的注释与空行不携带任何预处理状态。
     } else if (isAngledInclude(line)) {
       out += line;
       out += '\n';
@@ -343,7 +343,7 @@ int runPchBuild(const std::string& job_path) {
   }
   std::vector<std::string> cmd;
   for (std::string arg : args) {
-    // The parent ran with -fsyntax-only; the PCH has to actually be written.
+    // 父进程是以 -fsyntax-only 跑的；而 PCH 必须真正写出来。
     if (arg == "-fsyntax-only") continue;
     cmd.push_back(arg);
   }

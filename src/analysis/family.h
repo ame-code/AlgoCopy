@@ -8,9 +8,8 @@
 
 namespace algocopy {
 
-// Maps a declaration to the declaration that stands for its whole family:
-// template instantiations and explicit specializations point at the primary
-// template, everything else at itself (canonicalized).
+// 把一个声明映射到代表它整个家族的声明：模板实例化与显式特化都指向主模板，
+// 其余情况都指向它自己（取规范化之后的声明）。
 inline const clang::Decl* familyRoot(const clang::Decl* d) {
   if (!d) return nullptr;
   if (const auto* ftd = clang::dyn_cast<clang::FunctionTemplateDecl>(d))
@@ -81,7 +80,7 @@ inline void collectTypeDecls(clang::QualType type, std::vector<const clang::Decl
   }
 }
 
-// The "template <...>" keyword of a template declaration, when it has one.
+// 模板声明里 "template <...>" 关键字的位置，没有该关键字时返回空位置。
 inline clang::SourceLocation templateKeywordOf(const clang::Decl* d) {
   if (const auto* ftd = clang::dyn_cast<clang::FunctionTemplateDecl>(d))
     return ftd->getTemplateParameters()->getTemplateLoc();

@@ -16,7 +16,7 @@ namespace {
 
 using namespace clang;
 
-// True for a line that only contains a #pragma once directive.
+// 判断某一行是否只包含一条 #pragma once 指令。
 bool isPragmaOnceLine(const std::string& line) {
   size_t i = 0;
   while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
@@ -91,7 +91,7 @@ class Concat {
           const std::string child_path = !rec->child_path.empty() ? rec->child_path : rec->target;
           const bool guarded = !child_path.empty() && headerGuardOf(child_path).guarded();
           if (guarded && expanded_.count(child_path) > 0) {
-            replaced = true;  // already spliced once; the guard makes the repeat empty
+            replaced = true;  // 已经拼接过一次；有守卫时再包含一次是空的
           } else {
             const std::string child = expand(rec->child_fid, child_path, depth + 1);
             if (!child.empty()) {

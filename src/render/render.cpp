@@ -36,16 +36,15 @@ struct Piece {
   unsigned end = 0;
   unsigned child = 0;
   std::string text;
-  bool block = false;  // keep a blank line before this piece
-  // Set for system #include lines: identical repeats are collapsed at emit time.
+  bool block = false;  // 输出该片段之前保留一个空行
+  // 系统 #include 行会置此字段：内容相同的重复项在输出时合并掉。
   std::string dedupe_key;
 };
 
 
-// Output is always LF-terminated: pieces keep the EOL of the source they came
-// from, and the Windows CRT would otherwise turn every LF in a CRLF file into
-// CRLF again (yielding a blank line after each line).  Callers may write the
-// result in binary mode.
+// 输出始终以 LF 结尾：片段保留其来源文件所用的换行符，否则 Windows CRT 会把
+// CRLF 文件里的每个 LF 又变成 CRLF（每行后面多出一个空行）。
+// 调用方可以以二进制模式写出结果。
 std::string normalizeEol(std::string text) {
   std::string out;
   out.reserve(text.size());
@@ -183,7 +182,7 @@ bool isPragmaLine(const std::string& text) {
   return text.compare(i, 6, "pragma") == 0;
 }
 
-// Builds the text of [begin, end) with discarded preprocessor regions cut out.
+// 构造 [begin, end) 区间的文本，同时把被预处理丢弃的区域剔除。
 std::string sliceMasked(const llvm::StringRef buf, unsigned begin, unsigned end,
                         const std::vector<std::pair<unsigned, unsigned>>& cuts) {
   if (cuts.empty() || end <= begin) return buf.substr(begin, end - begin).str();
@@ -208,8 +207,8 @@ std::string trimRight(std::string s) {
   return s;
 }
 
-// A declaration cut out of an expression context (a record used as a
-// parameter type, say) has no terminator; add the missing one.
+// 从表达式上下文里抠出来的声明（比如被当作参数类型使用的记录声明）
+// 没有结尾分号；这里把它补上。
 std::string finishDecl(std::string text) {
   text = trimRight(std::move(text));
   if (text.empty()) return text;
@@ -228,8 +227,8 @@ bool isIdentChar(char ch) {
   return isIdentStart(ch) || (ch >= '0' && ch <= '9');
 }
 
-// Collects the identifiers that appear in real code, skipping comments and
-// string/character literals (their contents never expand as macros).
+// 收集真正出现在代码里的标识符，跳过注释与字符串/字符字面量
+// （它们的内容不会被当成宏展开）。
 void scanIdents(const std::string& text, std::set<std::string>& out) {
   size_t i = 0;
   while (i < text.size()) {
@@ -269,6 +268,12 @@ void scanIdents(const std::string& text, std::set<std::string>& out) {
 class Renderer {
  public:
   explicit Renderer(const RenderInput& in) : in_(in) {
+    if (in_.fids != nullptr) {
+      for (const FileID id : *in_.fids) {
+        const unsigned hash = Recorder::hashOf(id);
+        fid_ids_[hash] = id;
+      }
+    }
     if (in_.masks == nullptr) return;
     std::map<unsigned, std::vector<std::pair<unsigned, unsigned>>> raw;
     for (const MaskRange& m : *in_.masks) raw[m.fid].push_back({m.begin, m.end});
@@ -303,6 +308,10 @@ class Renderer {
   bool namespaceKept(const NamespaceDecl* ns) const;
   bool targetKept(const Decl* d) const;
   void emitFile(unsigned fid, std::string& out, int depth);
+  // --line-directives：在片段前补一行 #line，让编译器的诊断指回原始文件。
+  // 返回下一个输出行对应的源文件行号；无法定位或未开启时返回 0。
+  unsigned emitLineDirective(std::string& out, unsigned fid, unsigned offset);
+  std::string pathOfFid(unsigned fid);
 
   const RenderInput& in_;
   std::map<unsigned, std::vector<std::pair<unsigned, unsigned>>> masks_;
@@ -311,6 +320,12 @@ class Renderer {
   std::set<std::string> seen_;
   std::vector<std::pair<unsigned, const Decl*>> usings_;
   std::set<std::string> expanded_;
+  // --line-directives 的状态：哈希到 FileID/路径的映射，以及上一条 #line 建立起来
+  // 的「文件 + 下一行行号」，用于跳过连续片段之间不必要的重复指令。
+  std::map<unsigned, clang::FileID> fid_ids_;
+  std::map<unsigned, std::string> fid_paths_;
+  unsigned line_fid_ = 0;
+  unsigned line_next_ = 0;
 };
 
 void Renderer::addPiece(unsigned fid, const Piece& piece) {
@@ -347,6 +362,49 @@ unsigned Renderer::fidOf(SourceLocation loc) const {
   if (exp.isInvalid()) return 0;
   const FileID fid = in_.sm->getFileID(exp);
   return fid.isInvalid() ? 0 : Recorder::hashOf(fid);
+}
+
+std::string Renderer::pathOfFid(unsigned fid) {
+  const auto hit = fid_paths_.find(fid);
+  if (hit != fid_paths_.end()) return hit->second;
+  std::string path;
+  const auto id = fid_ids_.find(fid);
+  if (id != fid_ids_.end()) {
+    if (const auto entry = in_.sm->getFileEntryRefForID(id->second))
+      path = normalizePath(std::string(entry->getName()));
+  }
+  fid_paths_[fid] = path;
+  return path;
+}
+
+unsigned Renderer::emitLineDirective(std::string& out, unsigned fid, unsigned offset) {
+  if (!in_.line_directives) return 0;
+  const std::string path = pathOfFid(fid);
+  if (path.empty()) return 0;
+  const auto id = fid_ids_.find(fid);
+  if (id == fid_ids_.end()) return 0;
+  const StringRef buf = in_.sm->getBufferOrFake(id->second).getBuffer();
+  if (offset > buf.size()) return 0;
+  unsigned line = 1;
+  for (unsigned i = 0; i < offset; ++i) {
+    if (buf[i] == kLF) ++line;
+  }
+  // 上一条 #line 已经建立了「这个文件的这一行」，连续片段之间不必重复。
+  if (fid == line_fid_ && line == line_next_) return line;
+  std::string escaped;
+  for (const char ch : path) {
+    if (ch == '"' || ch == 92) escaped.push_back(92);
+    escaped.push_back(ch);
+  }
+  out += "#line ";
+  out += std::to_string(line);
+  out += " \"";
+  out += escaped;
+  out += "\"";
+  out.push_back(kLF);
+  line_fid_ = fid;
+  line_next_ = 0;
+  return line;
 }
 
 bool Renderer::isEmittable(const Decl* d) const {
@@ -489,9 +547,9 @@ void Renderer::collect(DeclContext* dc) {
   for (Decl* d : dc->decls()) {
     if (!d) continue;
     if (auto* ns = dyn_cast<NamespaceDecl>(d)) {
-      // Namespace headers are rebuilt from the declaration instead of copied,
-      // because C++17 nested namespace definitions (namespace a::b) and
-      // inline namespaces make the source text unreliable.
+      // 命名空间的开头部分按声明重新生成而不是照抄原文，
+      // 因为 C++17 的嵌套命名空间写法（namespace a::b）与
+      // inline namespace 会让源文本不可靠。
       const SourceLocation begin = in_.sm->getExpansionLoc(ns->getBeginLoc());
       const SourceLocation end = in_.sm->getExpansionLoc(ns->getEndLoc());
       if (begin.isInvalid() || end.isInvalid()) continue;
@@ -594,8 +652,8 @@ void Renderer::emitFile(unsigned fid, std::string& out, int depth) {
   Pieces& v = it->second;
   std::stable_sort(v.begin(), v.end(),
                    [](const Piece& a, const Piece& b) { return a.offset < b.offset; });
-  // A container brace is a piece of its own, so the first member must not get
-  // the blank line that separates ordinary top-level declarations.
+  // 容器的大括号本身就是一个片段，所以它的第一个成员不能带上
+  // 用来分隔普通顶层声明的那个空行。
   bool after_open = false;
   for (const Piece& piece : v) {
     if (!piece.dedupe_key.empty() && !emitted_system_.insert(piece.dedupe_key).second) continue;
@@ -607,6 +665,12 @@ void Renderer::emitFile(unsigned fid, std::string& out, int depth) {
     if (piece.text.empty()) continue;
     if (!out.empty() && out.back() != kLF) out.push_back(kLF);
     if (piece.block && !out.empty() && !after_open) out.push_back(kLF);
+    // 先补 #line，再把片段文本写出去；行号按片段自身的换行数往前推。
+    if (const unsigned start_line = emitLineDirective(out, fid, piece.offset)) {
+      // 片段的最后一行之后紧接着的那一行才是下一个输出片段的起点。
+      line_next_ = start_line +
+                   static_cast<unsigned>(std::count(piece.text.begin(), piece.text.end(), kLF)) + 1;
+    }
     out += piece.text;
     out.push_back(kLF);
     after_open = piece.text.back() == 0x7B;
@@ -615,9 +679,9 @@ void Renderer::emitFile(unsigned fid, std::string& out, int depth) {
 
 namespace {
 
-// A system header is emitted as a plain #include line, so an identical second
-// line contributes nothing (the header carries its own guard). <cassert> is
-// exempt: re-including it after changing NDEBUG is a common idiom.
+// 系统头是以一条普通 #include 行输出的，所以再来一条完全相同的行毫无贡献
+// （该头自己带守卫）。<cassert> 是例外：改完 NDEBUG 之后重新包含它
+// 是常见做法。
 bool reIncludeSensitive(const std::string& target) {
   const size_t slash = target.find_last_of("/\\\\");
   const std::string name = slash == std::string::npos ? target : target.substr(slash + 1);
@@ -627,16 +691,16 @@ bool reIncludeSensitive(const std::string& target) {
 }  // namespace
 std::string Renderer::run() {
   if (!in_.sm || !in_.macros || !in_.includes) return std::string();
-  // Every header is expanded at most once; a second include of the same file
-  // would only repeat declarations that are already present.
+  // 每个头文件最多只展开一次；同一个文件再包含一次
+  // 只会重复那些已经存在的声明。
   std::set<std::string> included_once;
-  // Every header the preprocessor opened, in translation-unit order: a system
-  // include line for a header that is already open is a no-op (its guard is
-  // defined), so the duplicate line can be dropped from the output.
+  // 预处理器打开过的每一个头文件，按翻译单元中的顺序排列：对已经打开的头
+  // 再写一条系统 include 行是空操作（它的守卫已定义），
+  // 因此这行重复的 include 可以直接从输出里去掉。
   std::set<std::string> entered;
-  // A cached prefix has already opened these headers, but its own include lines
-  // still have to be printed: the output must name them. So the seed is merged
-  // in lazily, right before the first include that the prefix does not cover.
+  // 缓存前缀已经打开过这些头文件，但它自己的那些 include 行仍然必须打印出来：
+  // 输出里得把它们点名。因此这份初始集合是延迟合并进去的，
+  // 就在前缀未覆盖的第一条 include 之前。
   std::set<std::string> preloaded;
   if (in_.preentered != nullptr)
     preloaded.insert(in_.preentered->begin(), in_.preentered->end());
@@ -649,9 +713,9 @@ std::string Renderer::run() {
     } else if (inc.child_fid != 0) {
       piece.child = inc.child_fid;
     }
-    // Only user files take part in the dedupe: their content is the only
-    // content that gets emitted, so a system header including <string> first
-    // must not swallow the user header's own include of <string>.
+    // 只有用户文件参与去重：最终被输出的内容只有它们的内容，
+    // 所以某个系统头先包含过 <string>，不能因此把自己用户头里的
+    // 那条 <string> 吞掉。
     const std::string target = inc.child_path.empty() ? inc.target : inc.child_path;
     const bool in_prefix = in_.prefix_end_offset != 0 && inc.fid == in_.main_fid &&
                            inc.offset < in_.prefix_end_offset;
@@ -664,18 +728,16 @@ std::string Renderer::run() {
     if (inc.keep && inc.system) {
       const std::string key = inc.target.empty() ? inc.text : inc.target;
       if (!reIncludeSensitive(key)) {
-        // <bits/stdc++.h> pulls in <cstddef> and friends; a later explicit
-        // line for one of them is redundant, so drop it instead of printing a
-        // duplicate include.
+        // <bits/stdc++.h> 已经把 <cstddef> 之类都拉进来了；后面再显式写一行
+        // 其中之一是多余的，所以直接丢掉，而不是打印一条重复的 include。
         if (entered_before && headerGuardOf(target).guarded()) continue;
         piece.dedupe_key = key;
       }
     }
     if (!inc.from_system && !target.empty()) {
       const bool first = included_once.insert(target).second;
-      // A header with a guard can only be expanded once. Without a guard the
-      // preprocessor really would paste it again, so mirror that (which is also
-      // what keeps X-macro style includes working).
+      // 带守卫的头文件只能展开一次。没有守卫时预处理器确实会再贴一遍，
+      // 这里照着它的行为做（这也正是 X-macro 风格的包含能继续工作的原因）。
       if (!first && headerGuardOf(target).guarded()) continue;
     }
     addPiece(inc.fid, piece);
@@ -696,8 +758,8 @@ std::string Renderer::run() {
     }
   }
 
-  // A macro is kept only when its name still occurs in the emitted text;
-  // bodies feed the set, so the fixpoint keeps transitive uses.
+  // 只有名字仍然出现在输出文本里的宏才保留；
+  // 宏体也会喂进这个集合，所以不动点迭代能把传递引用一并保住。
   std::set<std::string> needed;
   for (const auto& entry : pieces_) {
     for (const Piece& piece : entry.second) {
@@ -731,7 +793,7 @@ std::string Renderer::run() {
     const bool dropped = !kept[i] && !m.undef;
     if (dropped) continue;
     if (m.text.empty() || isPragmaLine(m.text) || isGuardDefine(m)) continue;
-    if (!kept[i] && !defined.count(m.name)) continue;  // #undef without its #define
+    if (!kept[i] && !defined.count(m.name)) continue;  // 只有 #undef 而没有对应的 #define
     Piece piece;
     piece.offset = m.offset;
     piece.text = m.text;

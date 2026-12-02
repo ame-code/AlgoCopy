@@ -1,0 +1,109 @@
+# Windows 是唯一实测平台，所以 CI 也只跑 Windows。
+# 步骤：MSVC 环境 -> LLVM 23.1.5 -> zlib/zstd 静态库 -> 构建 -> 回归 -> 插件冒烟。
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  LLVM_VERSION: 23.1.5
+  LLVM_ASSET: clang+llvm-23.1.5-x86_64-pc-windows-msvc.tar.xz
+
+jobs:
+  windows:
+    name: build and test (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # cl / nmake / lib 必须进 PATH，scripts/build-deps.ps1 依赖它们编 zlib 与 zstd。
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # LLVM 发布包有 1GB 以上，缓存一下省时间。
+      - name: Cache LLVM
+        id: llvm-cache
+        uses: actions/cache@v4
+        with:
+          path: C:/llvm
+          key: llvm-${{ env.LLVM_VERSION }}-win64
+
+      - name: Download LLVM
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:/dl | Out-Null
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/$env:LLVM_ASSET"
+          Write-Host "downloading $url"
+          curl.exe -L --retry 3 -o C:/dl/llvm.tar.xz $url
+          New-Item -ItemType Directory -Force -Path C:/llvm | Out-Null
+          tar -xf C:/dl/llvm.tar.xz -C C:/llvm --strip-components=1
+          Remove-Item C:/dl/llvm.tar.xz
+
+      - name: Show LLVM
+        shell: pwsh
+        run: C:/llvm/bin/llvm-config.exe --version
+
+      # zlib/zstd 的源码缓存放进 workspace，和 LLVM 分开缓存互不影响。
+      - name: Cache deps sources
+        uses: actions/cache@v4
+        with:
+          path: third_party/cache
+          key: deps-zlib131-zstd157
+
+      - name: Build zlib and zstd
+        shell: pwsh
+        run: pwsh -File scripts/build-deps.ps1
+
+      - name: Configure
+        shell: pwsh
+        run: cmake -S . -B build -G Ninja -DLLVM_ROOT=C:/llvm
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build
+
+      - name: Version
+        shell: pwsh
+        run: ./build/algocopy.exe --version
+
+      # 回归的三阶段验证需要一台目标编译器。用 MSYS2 的 UCRT64 GCC：
+      # 版本够新，c++23/c++26 用例（std::format、std::print 之类）才能编译。
+      - name: Install GCC
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Check GCC
+        shell: pwsh
+        run: C:/msys2/ucrt64/bin/g++.exe --version
+
+      - name: Regression
+        shell: pwsh
+        env:
+          GXX: C:/msys2/ucrt64/bin/g++.exe
+        run: node tests/run_tests.mjs
+
+      - name: Extension smoke
+        shell: pwsh
+        run: node extensions/vscode/test/smoke.cjs
+
+      - name: Upload test output on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-out
+          path: tests/out
+          if-no-files-found: ignore

@@ -62,10 +62,9 @@ struct DiagRecord {
   bool is_system = false;
 };
 
-// Collects clang diagnostics as absolute-path strings.  Errors that clang
-// reports inside a system header (usually a failed instantiation) are
-// re-pointed at the user line that triggered them: that is the only location
-// the reader can act on.
+// 把 clang 诊断收集成带绝对路径的字符串。clang 在系统头内部报出的错误
+// （通常是实例化失败）会被重新指到触发它的那行用户代码上：
+// 那才是读者唯一能动手修改的位置。
 class DiagnosticCollector : public DiagnosticConsumer {
  public:
   explicit DiagnosticCollector(std::vector<DiagRecord>& out) : out_(out) {}
@@ -104,9 +103,9 @@ std::string baseName(const std::string& path) {
   return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
-// Turns raw diagnostics into the lines printed on stderr.  Diagnostics that
-// point into a system header are moved to the end and, when a user note follows
-// them, get a synthesized twin at the user's own file:line.
+// 把原始诊断转换成打印到 stderr 的那些行。指向系统头的诊断被挪到末尾，
+// 并且当其后跟着一条用户侧的 note 时，会在用户自己的 file:line 上
+// 合成一条孪生诊断。
 void collectDiagnostics(const std::vector<DiagRecord>& records,
                         std::vector<std::string>& errors,
                         std::vector<std::string>& warnings) {
@@ -131,8 +130,8 @@ void collectDiagnostics(const std::vector<DiagRecord>& records,
               baseName(rec.file) + ":" + std::to_string(rec.line) + ")";
           if (std::find(user_errors.begin(), user_errors.end(), twin) == user_errors.end()) {
             user_errors.push_back(twin);
-            // The note says what instantiates the system template; keep it, it
-            // names the construct the user actually wrote.
+            // 这条 note 说明了是什么实例化了该系统模板；保留它，
+            // 它点出的正是用户实际写下的那个构造。
             user_errors.push_back(algocopy::formatLocation(note.file, note.line, note.column) +
                                   ": note: " + note.message);
           }
@@ -176,10 +175,11 @@ class ExpandAction : public ASTFrontendAction {
                std::vector<std::string>* warnings, algocopy::ExpandStats* stats,
                std::vector<std::string> assumed, bool keep_conditions,
                const std::vector<std::string>* preentered,
-               unsigned preentered_prefix)
+               unsigned preentered_prefix, bool line_directives)
       : code_(code), errors_(errors), warnings_(warnings), stats_(stats),
         assumed_(std::move(assumed)), keep_conditions_(keep_conditions),
-        preentered_(preentered), preentered_prefix_(preentered_prefix) {}
+        preentered_(preentered), preentered_prefix_(preentered_prefix),
+        line_directives_(line_directives) {}
 
   std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance& ci, StringRef file) override {
     (void)file;
@@ -192,10 +192,12 @@ class ExpandAction : public ASTFrontendAction {
   }
 
   bool keepConditions() const { return keep_conditions_; }
-  // Headers the cached prefix already opened, or nullptr without a PCH.
+  // 缓存的前缀已经打开过的头文件；没有 PCH 时为 nullptr。
   const std::vector<std::string>* preentered() const { return preentered_; }
-  // Byte length of the main file's leading includes the prefix already covers.
+  // 主文件开头那些已被前缀覆盖的 include 的字节长度。
   unsigned preenteredPrefix() const { return preentered_prefix_; }
+  // 是否在展开结果里插入 #line（--line-directives）。
+  bool lineDirectives() const { return line_directives_; }
 
   std::string* code_;
   std::vector<std::string>* errors_;
@@ -205,10 +207,11 @@ class ExpandAction : public ASTFrontendAction {
   bool keep_conditions_ = false;
   const std::vector<std::string>* preentered_ = nullptr;
   unsigned preentered_prefix_ = 0;
+  bool line_directives_ = false;
 };
 
-// Counts top-level user declarations that did not survive the closure so that
-// --verbose can report a meaningful number.
+// 统计没能通过可达闭包的顶层用户声明数量，
+// 好让 --verbose 报出一个有意义的数值。
 class DropCounter : public RecursiveASTVisitor<DropCounter> {
  public:
   DropCounter(SourceManager& sm, const std::set<const Decl*>& valid)
@@ -289,14 +292,18 @@ void ExpandConsumer::HandleTranslationUnit(ASTContext& ctx) {
   in.keptSpecializations = &valid.keptSpecializations();
   in.preentered = action_.preentered();
   in.prefix_end_offset = action_.preenteredPrefix();
+  in.fids = &rec_->fileIds();
+  in.line_directives = action_.lineDirectives();
   const FileID main_fid = sm.getMainFileID();
   in.main_fid = main_fid.isInvalid() ? 0 : algocopy::Recorder::hashOf(main_fid);
   if (action_.stats_ != nullptr) {
     std::set<std::string> user_files;
+    std::vector<std::string> ordered_files;
     for (const algocopy::IncludeRecord& inc : rec_->includes()) {
       if (inc.system || inc.child_fid == 0 || inc.child_path.empty()) continue;
-      user_files.insert(inc.child_path);
+      if (user_files.insert(inc.child_path).second) ordered_files.push_back(inc.child_path);
     }
+    action_.stats_->user_files = ordered_files;
     action_.stats_->included_files = static_cast<unsigned>(user_files.size());
     DropCounter counter(sm, valid.decls());
     counter.TraverseDecl(tu);
@@ -315,15 +322,16 @@ class ExpandFactory : public clang::tooling::FrontendActionFactory {
                 std::vector<std::string>* warnings, algocopy::ExpandStats* stats,
                 std::vector<std::string> assumed, bool keep_conditions,
                 const std::vector<std::string>* preentered,
-                unsigned preentered_prefix)
+                unsigned preentered_prefix, bool line_directives)
       : code_(code), errors_(errors), warnings_(warnings), stats_(stats),
         assumed_(std::move(assumed)), keep_conditions_(keep_conditions),
-        preentered_(preentered), preentered_prefix_(preentered_prefix) {}
+        preentered_(preentered), preentered_prefix_(preentered_prefix),
+        line_directives_(line_directives) {}
 
   std::unique_ptr<FrontendAction> create() override {
     return std::make_unique<ExpandAction>(code_, errors_, warnings_, stats_, assumed_,
                                           keep_conditions_, preentered_,
-                                          preentered_prefix_);
+                                          preentered_prefix_, line_directives_);
   }
 
  private:
@@ -335,9 +343,10 @@ class ExpandFactory : public clang::tooling::FrontendActionFactory {
   bool keep_conditions_ = false;
   const std::vector<std::string>* preentered_ = nullptr;
   unsigned preentered_prefix_ = 0;
+  bool line_directives_ = false;
 };
 
-// Asks the g++ in PATH for its target triple so libstdc++ headers resolve.
+// 向 PATH 里的 g++ 询问它的 target triple，好让 libstdc++ 的头文件能被解析到。
 std::string detectTarget() {
   if (const char* forced = std::getenv("ALGOCOPY_TARGET")) {
     if (*forced != 0) return forced;
@@ -357,13 +366,13 @@ std::string detectTarget() {
   pclose(pipe);
 #endif
   while (!out.empty() && (out.back() == 0x0A || out.back() == 0x0D || out.back() == ' ')) out.pop_back();
-  // GCC reports ...-w64-mingw32; clang wants the canonical OS part.
+  // GCC 报出来的是 ...-w64-mingw32；而 clang 要的是规范的 OS 部分。
   const std::string kMingw = "-w64-mingw32";
   if (out.size() > kMingw.size() && out.compare(out.size() - kMingw.size(), kMingw.size(), kMingw) == 0)
     out = out.substr(0, out.size() - kMingw.size()) + "-w64-windows-gnu";
   if (out.empty()) {
-    // No g++ in PATH: fall back to the toolchain this build targets so that
-    // libstdc++ headers still resolve on Windows.
+    // PATH 里没有 g++：退到本构建所面向的工具链，
+    // 这样在 Windows 上 libstdc++ 的头文件仍然能解析到。
 #ifdef _WIN32
     out = "x86_64-w64-windows-gnu";
 #endif
@@ -377,7 +386,7 @@ std::string readFile(const std::string& path) {
   return ss.str();
 }
 
-// Runtime resource directory shipped next to the executable.
+// 随可执行文件一起发布的运行时资源目录。
 std::string resourceDir(const char* argv0) {
   const std::string exe = llvm::sys::fs::getMainExecutable(argv0, (void*)&resourceDir);
   if (exe.empty()) return std::string();
@@ -449,8 +458,8 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
   for (const std::string& dir : opts.include_dirs) cmd.push_back("-I" + dir);
   for (const std::string& def : opts.defines) cmd.push_back("-D" + def);
   for (const std::string& undef : opts.undefs) cmd.push_back("-U" + undef);
-  // The assumed macro set for conditionals defaults to ONLINE_JUDGE alone;
-  // local compiler defines are deliberately not inherited.
+  // 条件编译所假定的宏集默认只有 ONLINE_JUDGE 一个；
+  // 本机编译器的宏是刻意不继承过来的。
   bool defines_default = false;
   bool undefines_default = false;
   for (const std::string& def : opts.defines) {
@@ -475,8 +484,8 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
     assumed.push_back(name);
   }
 
-  // A precompiled header of the leading system includes turns the dominant cost
-  // (parsing <bits/stdc++.h>) into a memory-mapped load.
+  // 给开头那段系统 include 加预编译头，能把主要开销（解析 <bits/stdc++.h>）
+  // 变成一次内存映射加载。
   const algocopy::PchPlan pch = algocopy::planPch(main_text, cmd);
   std::vector<std::string> cached_headers;
   if (pch.usable) cached_headers = algocopy::readEnteredFiles(pch.entered_path);
@@ -497,7 +506,8 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
     tool.setDiagnosticConsumer(&collector);
     if (opts.use_stdin) tool.mapVirtualFile(main_path, main_text);
     ExpandFactory factory(&code, &result.errors, &result.warnings, &stats, assumed,
-                          opts.keep_conditions, &preentered, preentered_prefix);
+                          opts.keep_conditions, &preentered, preentered_prefix,
+                          opts.line_directives);
     (void)tool.run(&factory);
   };
 
@@ -518,8 +528,8 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
       if (algocopy::looksLikePchDamage(rec.message)) damaged = true;
     }
     if (damaged) {
-      // The entry is unusable for this configuration: drop it and redo the run
-      // exactly as if no cache existed.
+      // 这条缓存记录在当前配置下不可用：丢掉它，然后当作完全
+      // 没有缓存一样重跑一次。
       algocopy::dropPch(pch);
       records.clear();
       result.errors.clear();
@@ -532,7 +542,7 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
 
   if (std::getenv("AC_TIME"))
     std::fprintf(stderr, "AC_TIME frontend %.0f ms\n", acNow() - tStart);
-  // Our own cycle report is the useful one; clang only notices the depth.
+  // 我们自己报的包含环信息才有用；clang 那边只注意到嵌套深度。
   std::vector<DiagRecord> kept;
   for (const DiagRecord& rec : records)
     if (rec.message.find("#include nested too deeply") == std::string::npos)
@@ -548,9 +558,14 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
   result.included_files = stats.included_files;
   result.dropped_decls = stats.dropped_decls;
   result.kept_decls = stats.kept_decls;
+  // 主文件排在最前，随后是本次真正读进来的用户头文件；--watch 盯这批时间戳。
+  result.files.clear();
+  result.files.push_back(main_path);
+  for (const std::string& file : stats.user_files)
+    if (file != main_path) result.files.push_back(file);
   if (pch.buildable) {
-    // Fill the cache for the next run; the compile happens in a detached child
-    // so this invocation keeps its latency.
+    // 为下一次运行填充缓存；编译放在分离的子进程里做，
+    // 这样本次调用不会多出等待时间。
     if (algocopy::writePchPrefix(pch)) {
       if (!algocopy::spawnPchBuild(pch, cmd, argv0)) {
         algocopy::runPchBuild(pch.job_path);

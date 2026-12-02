@@ -13,7 +13,7 @@ namespace algocopy {
 
 using EdgeSet = llvm::DenseSet<const clang::Decl*>;
 
-// Builds "decl A references decl B" edges over user (non-system) declarations.
+// 在用户声明（非系统声明）之间建立“声明 A 引用声明 B”的边。
 class GraphVisitor : public clang::RecursiveASTVisitor<GraphVisitor> {
  public:
   GraphVisitor(clang::ASTContext& ctx, const clang::SourceManager& sm)
@@ -25,9 +25,9 @@ class GraphVisitor : public clang::RecursiveASTVisitor<GraphVisitor> {
   bool TraverseDecl(clang::Decl* d);
   bool traverseContents(clang::Decl* d);
   bool TraverseStmt(clang::Stmt* s);
-  // Written types reference decls too: an alias, a class used as a parameter,
-  // a template argument. Without this the alias a kept class still mentions
-  // could be pruned and the expanded file would not compile.
+  // 写出来的类型同样会引用声明：一个别名、一个拿来当参数的类型、
+  // 一个模板实参。少了这一步，被保留的类仍然提到的那个别名可能被裁掉，
+  // 展开后的文件就编译不过了。
   bool TraverseTypeLoc(clang::TypeLoc loc, bool traverseQualifier = true);
 
   bool VisitDecl(clang::Decl* d);
@@ -42,7 +42,7 @@ class GraphVisitor : public clang::RecursiveASTVisitor<GraphVisitor> {
   bool isSystem(const clang::Decl* d) const;
   bool isSystemLoc(clang::SourceLocation loc) const;
 
-  // Decl whose body/initializer is currently being traversed.
+  // 当前正在遍历其函数体/初始化式的那个声明。
   const clang::Decl* currentOwner() const { return owner_; }
   void setOwner(const clang::Decl* d) { owner_ = d; }
 

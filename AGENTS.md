@@ -16,7 +16,8 @@ AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展
 
 ## 当前行为
 
-- CLI 支持 `-I`、`-D`、`-U`、`--std=c++17|c++20|c++23`、`--target`、文件或 stdin 输入，以及 stdout 或 `-o` 输出。默认显式宏集为 `ONLINE_JUDGE`，支持 `--no-default-defines`。解析失败会返回非零退出码并报告文件及行号。
+- CLI 支持 `-I`、`-D`、`-U`、`--std=c++17|c++20|c++23|c++26`（也接受 `gnu++` 写法）、`--target`、文件或 stdin 输入，以及 stdout 或 `-o` 输出。默认显式宏集为 `ONLINE_JUDGE`，支持 `--no-default-defines`。解析失败会返回非零退出码并报告文件及行号。
+- 输出辅助：`-v` 打印文件数与保留/裁掉的声明数，`--stats-json` 往 stderr 打一行 JSON（`file/included/kept/dropped/bytes/files`），`--line-directives` 在每个片段前插 `#line` 让展开结果的报错指回源文件，`--watch` 监听主文件与所有参与展开的头文件并在变化时重新展开（必须配合 `-o`），`--verify`/`--verify-cmd` 用 g++ `-fsyntax-only` 复查输出后再落盘。
 - 用户头文件按包含顺序内联。守卫和 `#pragma once` 防止重复展开，无守卫头按实际预处理行为保留有意义的重复包含，无界包含环报错。系统头通过 `#include` 保留。已由先前 include 提供且有守卫的系统头可去重，`<cassert>` 和 `<assert.h>` 保留重包含语义。
 - 默认只输出启用的条件分支，并裁剪未引用的自由函数、可安全移除的变量、类型定义、模板家族及宏。根集合只有 `main`、有副作用的全局对象和 `[[maybe_unused]]`/`constructor`/`destructor` 函数；类、结构、联合、枚举与别名不在其中，没人引用就整段消失。被保留的类保留其成员，命名空间递归裁剪。`--keep-conditions` 保留所有分支与声明，走独立的 include 拼接路径。
 - VS Code 提供 `Ctrl+Shift+C`、命令面板和编辑器右键菜单。主要设置是 `algocopy.includePaths`、`algocopy.defines`、`algocopy.undefines`、`algocopy.std` 和 `algocopy.executablePath`。失败时查看 AlgoCopy 输出面板的实际 CLI 参数和完整诊断。
@@ -24,8 +25,8 @@ AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展
 
 ## 验证与交付快照
 
-- 最近一次完整验证为 2026-12-02，回归 **51/51**，插件冒烟通过。普通正例依次编译原始文件与展开文件，再对同一输入比较 stdout 和退出码。负例检查诊断及失败时的输出行为。
-- `t43` 覆盖空元组 CTAD、类模板依赖和 `using` 声明。`t44` 覆盖 `std::ranges`、`std::views` 的命名空间别名。`t45` 覆盖「未被使用的库模板特化随适配类型一起被裁」。`t46` 覆盖多声明符与宏生成声明，`t47` 覆盖 concept 与推导指引，`t48` 覆盖 ADL 自由运算符，`t49` 覆盖 `#pragma GCC` 行保留，`t50` 覆盖 C++26，`t51` 覆盖 `--verify`，`t52` 覆盖匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍，`t53` 覆盖未被引用的类型定义随引用图裁掉。
+- 最近一次完整验证为 2026-12-02，回归 **54/54**，插件冒烟通过。普通正例依次编译原始文件与展开文件，再对同一输入比较 stdout 和退出码。负例检查诊断及失败时的输出行为。
+- `t43` 覆盖空元组 CTAD、类模板依赖和 `using` 声明。`t44` 覆盖 `std::ranges`、`std::views` 的命名空间别名。`t45` 覆盖「未被使用的库模板特化随适配类型一起被裁」。`t46` 覆盖多声明符与宏生成声明，`t47` 覆盖 concept 与推导指引，`t48` 覆盖 ADL 自由运算符，`t49` 覆盖 `#pragma GCC` 行保留，`t50` 覆盖 C++26，`t51` 覆盖 `--verify`，`t52` 覆盖匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍，`t53` 覆盖未被引用的类型定义随引用图裁掉，`t54` 覆盖 `--line-directives` 的 `#line` 行号，`t55` 覆盖 `--stats-json` 的统计输出，`t56` 覆盖 `--watch` 缺少 `-o` 的负例。
 - 2026-12-02 的修复还让 `--target` 真正生效、`--std` 接受 c++26 与 gnu++ 写法、`-v` 同时报告保留与裁掉的声明数，VS Code 插件补上 `algocopy.target`/`keepConditions`/`verify` 三个设置。改动规则时用最小用例先验证展开前后可编译且行为一致。
 - `dist/algocopy-0.1.0.vsix`（23.4 MB）与 `dist/algocopy-0.1.0-win64.zip`（47.3 MB）于 2026-12-02 重新打包，包含本文件记录的全部修复。已用 `code --install-extension .\dist\algocopy-0.1.0.vsix --force` 覆盖安装，安装目录 `%USERPROFILE%\.vscode\extensions\algocopy.algocopy-0.1.0` 内嵌 CLI 的 SHA256 与 `build/algocopy.exe` 一致（`89B2095B…62B36D`），`bin\clang-resource` 共 322 个文件。改代码后必须重跑两个打包脚本并重装，否则用户仍在跑旧 CLI。
 
@@ -35,9 +36,11 @@ AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展
 - 已配置的构建目录可在 MSVC 开发者环境中运行 `cmake --build build`。`scripts/build.bat` 含本机绝对路径，会先删除 `build/` 再配置，使用前核对路径。运行和分发时将 `clang-resource/` 与 CLI 放在同一目录。
 - 运行 `node tests/run_tests.mjs` 和 `node extensions/vscode/test/smoke.cjs`。回归脚本默认使用 `D:/mingw64/cur/bin/g++.exe`，可用 `GXX` 覆盖。新增回归放在 `tests/cases/`，通过 `case.json` 配置语言版本、编译宏、输入与断言。
 - `pwsh -File scripts/package-vsix.ps1` 生成内嵌 CLI 和资源头的 VSIX，`pwsh -File scripts/package.ps1` 生成 Windows ZIP。用 `code --install-extension .\dist\algocopy-0.1.0.vsix --force` 安装，再在 VS Code 重载窗口。
+- `.github/workflows/build.yml` 在 `windows-latest` 上做全流程验证：装 MSVC 环境、按需缓存并解包 LLVM 23.1.5 到 `C:/llvm`、跑 `scripts/build-deps.ps1` 编 zlib/zstd、配置并构建、用 MSYS2 UCRT64 的 g++ 跑回归与插件冒烟，失败时上传 `tests/out`。CI 只跑 Windows，因为这是唯一实测平台。
 
 ## 已知边界
 
 - 内置 Clang 和目标 GCC 对某些 C++ 写法的接受情况存在差异。排查时分别检查原文件能否被 Clang 解析，以及展开文件能否用目标编译器构建。关注 ADL、模板依赖、命名空间别名、预处理顺序等容易漏保留的场景。
-- 非 ASCII 路径已在 Windows 上验证 AlgoCopy 展开。MinGW 链接器可能无法在中文目录中写入可执行文件，回归将可执行文件集中输出到 ASCII 路径。Linux/macOS 尚无实测记录，P2 类成员裁剪等实验功能尚未实现。
+- 非 ASCII 路径已在 Windows 上验证 AlgoCopy 展开。MinGW 链接器可能无法在中文目录中写入可执行文件，回归将可执行文件集中输出到 ASCII 路径。Linux/macOS 尚无实测记录，类成员裁剪等实验性能力尚未实现。
+- 仓库以 MIT 许可发布（`LICENSE`），插件 `repository.url` 指向 `https://github.com/ame-code/AlgoCopy.git`。
 - 修改裁剪规则时，用触发问题的最小用例验证展开前后可编译且行为一致。新增或修改的代码注释用中文，API 名称、标识符和命令保持原名。

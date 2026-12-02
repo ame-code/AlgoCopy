@@ -40,7 +40,7 @@ inline bool isCommentOrBlank(const std::string& t) {
 }
 
 struct HeaderGuard {
-  std::string macro;  // #ifndef macro / #define macro
+  std::string macro;  // 即 #ifndef macro / #define macro 中的宏名
   bool pragma_once = false;
   bool guarded() const { return !macro.empty() || pragma_once; }
 };
@@ -76,7 +76,7 @@ inline HeaderGuard scanHeaderGuard(const std::string& path) {
       const std::string next = trimSpaces(lines[j]);
       if (isCommentOrBlank(next)) continue;
       if (!startsWithText(next, "#define")) return guard;
-      // A guard may carry a value (#define X 1); only the first token is the name.
+      // 守卫宏可能带值（#define X 1）；只有第一个 token 才是宏名。
       if (firstToken(trimSpaces(next.substr(7))) == name) guard.macro = name;
       return guard;
     }
@@ -85,8 +85,8 @@ inline HeaderGuard scanHeaderGuard(const std::string& path) {
   return guard;
 }
 
-// Results are cached: the same system header is probed for every include line in
-// the translation unit, and each probe would otherwise rescan the whole file.
+// 结果会缓存：翻译单元里每一行 include 都会去探测同一个系统头，
+// 不缓存的话每次探测都要重扫整个文件。
 inline HeaderGuard headerGuardOf(const std::string& path) {
   static std::map<std::string, HeaderGuard> cache;
   const auto it = cache.find(path);

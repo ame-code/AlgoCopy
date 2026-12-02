@@ -23,8 +23,8 @@ namespace {
 
 bool isBlank(char c) { return c == ' ' || c == 0x09; }
 
-// Collects identifier-like tokens, skipping comments and literals, so that a
-// #if condition can be inspected without a full lexer.
+// 收集形似标识符的 token，跳过注释与字面量，
+// 这样不用写完整词法分析器也能检查 #if 条件。
 void identWords(llvm::StringRef text, std::vector<std::string>& out) {
   const size_t n = text.size();
   size_t i = 0;
@@ -79,7 +79,7 @@ std::string Recorder::lineText(FileID fid, unsigned offset) const {
   unsigned i = begin;
   while (i < src.size()) {
     if (src[i] == 0x0A) {
-      // A backslash right before the newline continues the directive.
+      // 紧挨在换行之前的反斜杠表示该指令的续行。
       if (i > begin && src[i - 1] == 0x5C) {
         end = i + 1;
         i = i + 1;
@@ -99,7 +99,7 @@ void Recorder::FileChanged(SourceLocation loc, FileChangeReason reason,
                            SrcMgr::CharacteristicKind file_type, FileID prev_fid) {
   (void)prev_fid;
   if (reason != EnterFile) return;
-  // Needed to keep the conditional warnings on the user's own files.
+  // 这是把条件编译相关的警告限定在用户自己的文件上所必需的。
   if (file_type == SrcMgr::C_User && loc.isValid())
     user_files_.insert(hashOf(sm_.getFileID(sm_.getExpansionLoc(loc))));
   if (!loc.isValid()) return;
@@ -135,8 +135,8 @@ void Recorder::InclusionDirective(SourceLocation hash_loc, const Token& include,
   if (fid.isInvalid()) return;
   IncludeRecord rec;
   rec.fid = hashOf(fid);
-  // getIncludeLoc() of the opened file points at the file name token, so the
-  // directive is keyed by the same offset to make the two ends line up.
+  // 被打开文件的 getIncludeLoc() 指向文件名那个 token，所以
+  // 指令这边也用同一个偏移量作键，让两端对得上。
   const SourceLocation name_loc = sm_.getExpansionLoc(name_range.getBegin());
   rec.offset = sm_.getFileID(name_loc) == fid ? sm_.getFileOffset(name_loc) : sm_.getFileOffset(loc);
   rec.order = order_++;
@@ -189,7 +189,7 @@ void Recorder::MacroDefined(const Token& name, const MacroDirective* md) {
   if (sm_.isInSystemHeader(loc) || sm_.isWrittenInScratchSpace(loc)) return;
   const FileID fid = sm_.getFileID(loc);
   if (fid.isInvalid()) return;
-  // A macro the user's own code defines is never a compiler-predefined one.
+  // 用户自己代码定义的宏，绝不会是编译器预定义的宏。
   if (name.getIdentifierInfo() != nullptr)
     source_macros_.insert(name.getIdentifierInfo()->getName().str());
   MacroRecord rec;
@@ -213,7 +213,7 @@ void Recorder::MacroUndefined(const Token& name, const MacroDefinition& md,
   if (sm_.isInSystemHeader(loc) || sm_.isWrittenInScratchSpace(loc)) return;
   const FileID fid = sm_.getFileID(loc);
   if (fid.isInvalid()) return;
-  // A macro the user's own code defines is never a compiler-predefined one.
+  // 用户自己代码定义的宏，绝不会是编译器预定义的宏。
   if (name.getIdentifierInfo() != nullptr)
     source_macros_.insert(name.getIdentifierInfo()->getName().str());
   MacroRecord rec;
@@ -249,9 +249,8 @@ void Recorder::checkName(SourceLocation loc, llvm::StringRef name) {
   const IdentifierInfo* ii = pp_->getIdentifierInfo(name);
   if (ii == nullptr) return;
   const MacroInfo* mi = pp_->getMacroInfo(ii);
-  // Names the user controls with #define/-D/-U are the user's own business;
-  // anything else either comes from the compiler or is one of the reserved
-  // names it would define for another platform.
+  // 用户通过 #define/-D/-U 控制的宏名属于用户自己的事；
+  // 其他名字要么来自编译器，要么是它为别的平台会定义的保留名。
   if (source_macros_.find(name.str()) != source_macros_.end()) return;
   if (std::find(assumed_.begin(), assumed_.end(), name.str()) != assumed_.end()) return;
   const bool reserved = name.starts_with("__") ||
@@ -267,7 +266,7 @@ void Recorder::checkName(SourceLocation loc, llvm::StringRef name) {
   const std::string key = std::string(name) + "@" + std::to_string(hashOf(ploc.getFileID())) +
                           ":" + std::to_string(ploc.getLine());
   if (!warned_.insert(key).second) return;
-  // A handful is enough to point the user at the problem.
+  // 几条就够了，足以把用户引到出问题的地方。
   if (warnings_.size() >= 8) return;
   std::string path;
   if (const auto entry = sm_.getFileEntryRefForID(ploc.getFileID()))
@@ -379,9 +378,8 @@ void Recorder::SourceRangeSkipped(clang::SourceRange range, clang::SourceLocatio
   maskSpan(range.getBegin(), range.getEnd());
 }
 void Recorder::finalize() {
-  // FileChanged only reports the new file, so the parent link is recovered
-  // from the source manager: getIncludeLoc(child) is the directive that
-  // opened the child file.
+  // FileChanged 只报告新进入的文件，父链接要从 source manager 反查回来：
+  // getIncludeLoc(child) 就是打开该子文件的那条指令。
   for (const FileID fid : file_ids_) {
     const SourceLocation inc = sm_.getIncludeLoc(fid);
     if (std::getenv("AC_DEBUG"))
@@ -419,7 +417,7 @@ void Recorder::detectCycles() {
     if (r.child_fid == 0) continue;
     const std::string target = r.child_path.empty() ? paths[r.child_fid] : r.child_path;
     if (target.empty()) continue;
-    // A guarded header stops the recursion on its own; such a cycle is legal.
+    // 带守卫的头文件自己就会终止递归；这种包含环是合法的。
     if (headerGuardOf(target).guarded()) continue;
     std::vector<unsigned> chain;
     unsigned cur = r.fid;

@@ -1,0 +1,5 @@
+{
+  "std": "c++17",
+  "args": ["--stats-json"],
+  "expectStderr": ["\"included\":1", "\"files\":["]
+}

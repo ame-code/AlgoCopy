@@ -55,10 +55,9 @@ bool GraphVisitor::TraverseDecl(Decl* d) {
   return ok;
 }
 
-// Function and variable bodies, plus the body of the templated declaration a
-// TemplateDecl wraps. A FunctionTemplateDecl is neither a DeclContext nor a
-// FunctionDecl, so without this branch a template body contributes no edges and
-// the functions it calls would be pruned even though the template is used.
+// 函数体与变量体，以及 TemplateDecl 所包裹的那个被模板化声明的函数体。
+// FunctionTemplateDecl 既不是 DeclContext 也不是 FunctionDecl，
+// 缺了这一分支，模板体贡献不出任何边，它调用的函数即使模板被用到也会被裁掉。
 bool GraphVisitor::traverseContents(Decl* d) {
   if (const auto* cd = dyn_cast<ConceptDecl>(d))
     return TraverseStmt(cd->getConstraintExpr());
@@ -94,7 +93,7 @@ bool GraphVisitor::traverseContents(Decl* d) {
   }
   auto* td = dyn_cast<TemplateDecl>(d);
   if (!td) return true;
-  // Default template arguments are part of the emitted text, so they count too.
+  // 默认模板实参同样是输出文本的一部分，所以也要算作引用。
   // 模板参数上的约束（`template <Addable T>`、`template <class T> requires Addable<T>`）
   // 同样是输出文本的一部分：交给基类遍历参数声明，才能访问到其中的 concept 引用。
   if (auto* params = td->getTemplateParameters()) {
@@ -123,8 +122,8 @@ bool GraphVisitor::traverseContents(Decl* d) {
   }
   Decl* inner = td->getTemplatedDecl();
   if (inner == nullptr) return true;
-  // A FunctionDecl is itself a DeclContext (its parameter scope), so a body has
-  // to be recognised before the generic container branch below.
+  // FunctionDecl 本身就是 DeclContext（它的参数作用域），所以必须先认出函数体，
+  // 再落到下面那个通用容器分支。
   if (isa<FunctionDecl>(inner) || isa<VarDecl>(inner)) return traverseContents(inner);
   traverseDeclaredType(inner);
   if (auto* idc = dyn_cast<DeclContext>(inner)) {
@@ -165,7 +164,7 @@ void GraphVisitor::traverseDeclaredType(Decl* d) {
       for (const auto& arg : args->arguments()) TraverseTemplateArgumentLoc(arg);
   }
   if (auto* cd = dyn_cast<CXXRecordDecl>(d)) {
-    // A forward declaration has no definition, and bases() asserts on that.
+    // 前置声明没有定义，而 bases() 会在这种情况下断言。
     if (!cd->hasDefinition()) return;
     for (const CXXBaseSpecifier& base : cd->bases()) {
       if (TypeSourceInfo* tsi = base.getTypeSourceInfo()) TraverseTypeLoc(tsi->getTypeLoc());

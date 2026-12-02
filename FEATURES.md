@@ -76,7 +76,19 @@ algocopy main.cpp -DLOCAL -DDEBUG -o local.cpp
 | 1 | 解析/包含失败 | `a.cpp:1:10: error: 'nope.h' file not found`；`a.h:2:10: error: include cycle detected (unbounded expansion): a.h -> b.h -> a.h` |
 | 1 | `--verify` 未通过 | `algocopy: verify: expanded.cpp:12:3: error: ...`（展开结果没写盘） |
 
-## 6. 已知边界
+## 6. 输出辅助
+
+| 开关 | 作用 |
+| --- | --- |
+| `-v` / `--verbose` | stderr 打印一行：参与展开的文件数、保留与裁掉的声明数、输出字节数 |
+| `--stats-json` | stderr 打印一行 JSON：`{"file","included","kept","dropped","bytes","files"}`，给编辑器与 CI 解析，不污染 stdout |
+| `--line-directives` | 每个片段前插入 `#line <行> "<路径>"`，展开结果编译报错时仍指回源文件行号 |
+| `--watch` | 轮询主文件与所有参与展开的头文件（200ms），mtime 变化就重新展开并重写 `-o` 目标；必须配合 `-o` |
+| `--verify` / `--verify-cmd` | 展开后用 g++ `-fsyntax-only` 复查一遍，不通过则不写输出 |
+
+统计里的 `kept`/`dropped` 只统计顶层（翻译单元、命名空间、`extern "C"` 直属）的用户声明，不统计类成员。
+
+## 7. 已知边界
 
 - 语法级分析而非完整语义：仅通过重载决议才可见的函数仍可能被误判未使用（已用保守策略降低概率）；
   自由运算符按「参数中出现用户类型」建边，因此 `std::sort`/`std::map`/`std::find` 对自定义类型的 ADL 查找已覆盖，
@@ -84,6 +96,6 @@ algocopy main.cpp -DLOCAL -DDEBUG -o local.cpp
 - `--keep-conditions` 不裁剪任何代码。
 - 平台宏警告只提示、不自动改判：判定仍按解析时的目标平台执行。
 - 重复出现的同一个标准库头（如主文件与用户头都写 `#include <vector>`）只保留一行；`<cassert>` 例外。
-- 输出不包含 `#line` 指令，因此展开后行号与原始文件不同（对 OJ 提交无影响）。
-- `-v` 的声明计数只统计顶层（翻译单元 / 命名空间 / `extern "C"` 直属）的用户声明，不统计类成员；
+- 默认输出不含 `#line` 指令，展开后的行号与原始文件不同（对 OJ 提交无影响）；调试展开结果时加 `--line-directives`，代价是 OJ 上编译产生的位置信息会指回本地路径。
+- `-v` 与 `--stats-json` 的声明计数只统计顶层（翻译单元 / 命名空间 / `extern "C"` 直属）的用户声明，不统计类成员；
   类型定义现在也参与判定，未被引用的类会出现在 dropped 里。

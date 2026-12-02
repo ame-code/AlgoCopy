@@ -13,36 +13,36 @@ class Preprocessor;
 
 namespace algocopy {
 
-// One #define or #undef seen in a user file.
+// 用户文件里见到的一条 #define 或 #undef。
 struct MacroRecord {
   std::string name;
-  std::string text;   // full directive text, verbatim (continuations kept)
-  unsigned fid = 0;   // SourceManager FileID hash
+  std::string text;   // 指令的完整原文，逐字保留（续行也保留）
+  unsigned fid = 0;   // SourceManager 的 FileID 哈希
   unsigned offset = 0;
   unsigned order = 0;
   bool undef = false;
-  bool empty = false;  // object-like macro with no replacement tokens
+  bool empty = false;  // 无替换 token 的对象式宏
   bool system = false;
-  std::string path;    // file the macro lives in
+  std::string path;    // 该宏所在的文件
 };
 
-// One #include directive seen anywhere.
+// 到处都能见到的（任意位置出现的）一条 #include 指令。
 struct IncludeRecord {
-  unsigned fid = 0;        // including file
-  unsigned child_fid = 0;  // file that was entered, 0 when not expanded
+  unsigned fid = 0;        // 发起包含的文件
+  unsigned child_fid = 0;  // 实际进入的文件，未展开时为 0
   unsigned offset = 0;
   unsigned order = 0;
-  bool keep = false;       // keep the directive line verbatim (system header)
+  bool keep = false;       // 原样保留该指令行（系统头）
   bool system = false;
-  bool from_system = false;  // the including file is a system header
-  std::string target;      // resolved path, empty when not found
-  std::string child_path;  // path of the file that was opened
-  std::string text;        // the directive line
+  bool from_system = false;  // 发起包含的文件是系统头
+  std::string target;      // 解析出的路径，找不到时为空
+  std::string child_path;  // 被打开的那个文件的路径
+  std::string text;        // 指令那一行
   unsigned line = 0;
   unsigned column = 0;
 };
 
-// One #pragma directive seen in a user file. 这类指令影响编译行为（#pragma GCC optimize、
+// 用户文件里见到的一条 #pragma 指令。这类指令影响编译行为（#pragma GCC optimize、
 // #pragma GCC target、#pragma comment），但不对应任何声明，必须单独记录才能输出。
 struct PragmaRecord {
   unsigned fid = 0;
@@ -52,8 +52,8 @@ struct PragmaRecord {
   std::string name;  // pragma 之后的第一个标识符，用于识别 once/naming
 };
 
-// A byte range of a user file whose text preprocessing discarded
-// (a skipped #if branch, or a conditional directive line).
+// 用户文件里被预处理丢弃的一段字节区间
+// （被跳过的 #if 分支，或条件指令所在的那一行）。
 struct MaskRange {
   unsigned fid = 0;
   unsigned begin = 0;
@@ -64,11 +64,11 @@ class Recorder : public clang::PPCallbacks {
  public:
   explicit Recorder(clang::SourceManager& sm);
 
-  // Needed to tell compiler-predefined macros (__linux__, _WIN32, ...) from
-  // the ones the user controls with -D/-U.
+  // 用来区分编译器预定义的宏（__linux__、_WIN32 等）
+  // 与用户通过 -D/-U 控制的那一批。
   void setPreprocessor(clang::Preprocessor* pp) { pp_ = pp; }
 
-  // Names the user controls with -D/-U: conditions on them are intentional.
+  // 用户通过 -D/-U 控制的宏名：以它们为条件的判断是用户有意为之的。
   void setAssumedMacros(std::vector<std::string> names) { assumed_ = std::move(names); }
 
   void FileChanged(clang::SourceLocation loc, FileChangeReason reason,
@@ -111,7 +111,7 @@ class Recorder : public clang::PPCallbacks {
   void MacroUndefined(const clang::Token& name, const clang::MacroDefinition& md,
                       const clang::MacroDirective* undef) override;
 
-  // Links every include directive with the FileID it opened.
+  // 把每条 include 指令与它打开的 FileID 关联起来。
   void finalize();
   void detectCycles();
 
@@ -123,6 +123,8 @@ class Recorder : public clang::PPCallbacks {
   const std::vector<PragmaRecord>& pragmas() const { return pragmas_; }
   const std::vector<std::string>& warnings() const { return warnings_; }
   unsigned fileCount() const { return static_cast<unsigned>(file_ids_.size()); }
+  // 预处理期间打开过的所有文件，供渲染阶段把 FileID 哈希映射回路径（--line-directives）。
+  const std::vector<clang::FileID>& fileIds() const { return file_ids_; }
 
   static unsigned hashOf(clang::FileID fid) { return fid.getHashValue(); }
 

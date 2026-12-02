@@ -110,8 +110,7 @@ void ValidSet::collectRoots(DeclContext* dc) {
       if (!dg->isImplicit()) pending_.insert(dg->getCanonicalDecl());
       continue;
     }
-    // Likewise, a template is not a root: templates are kept through the
-    // references recorded on their family (see familyRoot()).
+    // 同理，模板本身也不是根：模板靠记录在其家族上的引用保活（见 `familyRoot()`）。
     if (isa<ClassTemplateDecl>(d) || isa<FunctionTemplateDecl>(d) || isa<VarTemplateDecl>(d) ||
         isa<TypeAliasTemplateDecl>(d))
       continue;
@@ -129,9 +128,8 @@ void ValidSet::collectRoots(DeclContext* dc) {
   }
 }
 
-// A kept declaration keeps the record (or template family) that contains it:
-// without this, `Box<char>::value()` would survive while `Box` itself is
-// dropped, producing code that no longer compiles.
+// 保留下来的声明会连带保留包含它的记录（或模板家族）：否则
+// `Box<char>::value()` 会幸存而 `Box` 本身被裁掉，得到的代码再也编译不过。
 static const Decl* enclosingRecord(const Decl* d) {
   const DeclContext* dc = d->getDeclContext();
   const auto* parent = dyn_cast_or_null<Decl>(dc);
