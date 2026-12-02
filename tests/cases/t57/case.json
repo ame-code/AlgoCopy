@@ -1,0 +1,8 @@
+{
+  "std": "c++17",
+  "watch": {
+    "editFile": "tag.h",
+    "replace": "v0",
+    "with": "v1-"
+  }
+}

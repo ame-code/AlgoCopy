@@ -32,6 +32,8 @@ void FileStore::put(const std::string& path, std::string content) {
   map_[path] = std::move(content);
 }
 
+void FileStore::clear() { map_.clear(); }
+
 const std::string* FileStore::readDisk(const std::string& path) {
   std::ifstream in(algocopy::pathOf(path), std::ios::binary);
   if (!in.good()) return nullptr;

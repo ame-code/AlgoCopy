@@ -2,8 +2,8 @@
 //   ① 原始多文件题解能编译并运行
 //   ② 展开后的单文件在相同选项下能编译
 //   ③ 同一输入下两个可执行文件的输出完全相同
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
@@ -23,6 +23,24 @@ function compileOne(args, label) {
   } catch (err) {
     return label + " failed:\n" + String(err.stderr || err.message);
   }
+}
+
+// --watch 用例要跑一个常驻子进程：改文件、等它重建、再比对输出。
+// 轮询等待直到条件成立或超时，避免用固定 sleep 拖慢整个回归。
+async function waitFor(predicate, timeoutMs, intervalMs = 100) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (predicate()) return true;
+    if (Date.now() > deadline) return false;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
+// 展开一次、拿到输出文本。watch 用例要对比「改文件前后的输出」，所以单独抽出来。
+function expandOnce(main, extraArgs, outFile) {
+  rmSync(outFile, { force: true });
+  const res = spawnSync(exe, [main, "-o", outFile, ...extraArgs], { encoding: "utf8" });
+  return { status: res.status, stderr: res.stderr || "", body: existsSync(outFile) ? readFileSync(outFile, "utf8") : "" };
 }
 
 const cases = readdirSync(casesDir).filter((name) => statSync(join(casesDir, name)).isDirectory()).sort();
@@ -63,6 +81,53 @@ for (const name of cases) {
       }
       if (!config.omitOutput && existsSync(join(outDir, "expanded.cpp")))
         problems.push("wrote output for a failing input");
+      if (problems.length === 0) {
+        passed += 1;
+        console.log("PASS " + name);
+      } else {
+        failures.push({ name, problems });
+        console.log("FAIL " + name);
+      }
+      continue;
+    }
+    // watch 用例：起一个常驻 --watch，改头文件，确认输出真的跟着更新。
+    // 它不是三阶段验证的替代品，只补「同一进程反复展开」这条路径。
+    if (config.watch) {
+      mkdirSync(outDir, { recursive: true });
+      const outFile = join(outDir, "expanded.cpp");
+      const extra = ["--std=" + std, ...defines.map((d) => "-D" + d), ...(config.args || [])];
+      const child = spawn(exe, [main, "-o", outFile, ...extra, "--watch"], {
+        cwd: dir,
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      let log = "";
+      let headerBackup = null;
+      child.stderr.on("data", (chunk) => { log += chunk; });
+      try {
+        if (!(await waitFor(() => existsSync(outFile), 60000))) {
+          problems.push("--watch produced no output within 60s:\n" + log);
+        } else {
+          const before = readFileSync(outFile, "utf8");
+          const header = join(dir, config.watch.editFile);
+          // 用例目录里的源文件属于仓库内容，改完必须还原，否则回归会把工作区弄脏。
+          headerBackup = { path: header, text: readFileSync(header, "utf8") };
+          // 改头文件后必须看到新内容；看不到说明读的是缓存。
+          const marker = "watch-marker-" + Date.now();
+          writeFileSync(header, headerBackup.text.replace(config.watch.replace, config.watch.with + marker));
+          const ok = await waitFor(() => {
+            if (!existsSync(outFile)) return false;
+            return readFileSync(outFile, "utf8").includes(marker);
+          }, 90000);
+          if (!ok) {
+            problems.push("--watch did not pick up the header change (still stale after 90s):\n" +
+                          "--- before ---\n" + before + "\n--- after ---\n" +
+                          (existsSync(outFile) ? readFileSync(outFile, "utf8") : "<missing>") + "\n--- log ---\n" + log);
+          }
+        }
+      } finally {
+        child.kill();
+        if (headerBackup !== null) writeFileSync(headerBackup.path, headerBackup.text);
+      }
       if (problems.length === 0) {
         passed += 1;
         console.log("PASS " + name);

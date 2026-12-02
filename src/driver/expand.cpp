@@ -404,6 +404,28 @@ std::string resourceDir(const char* argv0) {
 
 namespace algocopy {
 
+std::vector<std::string> userCompileArgs(const Options& opts) {
+  std::vector<std::string> args;
+  args.push_back("-std=" + opts.std_version);
+  for (const std::string& dir : opts.include_dirs) args.push_back("-I" + dir);
+  for (const std::string& def : opts.defines) args.push_back("-D" + def);
+  for (const std::string& undef : opts.undefs) args.push_back("-U" + undef);
+  // 条件编译所假定的宏集默认只有 ONLINE_JUDGE 一个；
+  // 本机编译器的宏是刻意不继承过来的。
+  bool defines_default = false;
+  bool undefines_default = false;
+  for (const std::string& def : opts.defines) {
+    const size_t eq = def.find('=');
+    if (def.substr(0, eq) == "ONLINE_JUDGE") defines_default = true;
+  }
+  for (const std::string& undef : opts.undefs) {
+    if (undef == "ONLINE_JUDGE") undefines_default = true;
+  }
+  if (!opts.no_default_defines && !defines_default && !undefines_default)
+    args.push_back("-DONLINE_JUDGE");
+  return args;
+}
+
 ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
   ExpandResult result;
   if (!opts.error.empty()) {
@@ -414,6 +436,10 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
     result.errors.push_back("no input file");
     return result;
   }
+
+  // `--watch` 在同一个进程里反复走这条路径。FileStore 是进程级缓存且永不失效，
+  // 不清空的话第二次展开会复用第一轮读到的头文件字节，头文件的改动会静默丢失。
+  algocopy::FileStore::instance().clear();
 
   std::string main_path;
   std::string main_text;
@@ -451,26 +477,10 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
     }
   }
   if (!target.empty()) cmd.push_back("--target=" + target);
-  cmd.push_back("-std=" + opts.std_version);
   cmd.push_back("-fsyntax-only");
   const std::string rdir = resourceDir(argv0);
   if (!rdir.empty()) cmd.push_back("-resource-dir=" + rdir);
-  for (const std::string& dir : opts.include_dirs) cmd.push_back("-I" + dir);
-  for (const std::string& def : opts.defines) cmd.push_back("-D" + def);
-  for (const std::string& undef : opts.undefs) cmd.push_back("-U" + undef);
-  // 条件编译所假定的宏集默认只有 ONLINE_JUDGE 一个；
-  // 本机编译器的宏是刻意不继承过来的。
-  bool defines_default = false;
-  bool undefines_default = false;
-  for (const std::string& def : opts.defines) {
-    const size_t eq = def.find('=');
-    if (def.substr(0, eq) == "ONLINE_JUDGE") defines_default = true;
-  }
-  for (const std::string& undef : opts.undefs) {
-    if (undef == "ONLINE_JUDGE") undefines_default = true;
-  }
-  if (!opts.no_default_defines && !defines_default && !undefines_default)
-    cmd.push_back("-DONLINE_JUDGE");
+  for (const std::string& arg : userCompileArgs(opts)) cmd.push_back(arg);
 
   algocopy::FileStore::instance().put(main_path, main_text);
 
@@ -642,7 +652,10 @@ bool verifyExpandedCode(const Options& opts, const std::string& code,
 
   std::vector<std::string> args;
   args.push_back(program);
-  args.push_back("-std=" + opts.std_version);
+  // 与展开共用同一套用户侧参数（-std/-I/-D/-U/ONLINE_JUDGE）。少了它们，
+  // 条件编译会按另一套宏求值：既可能误报（撞上没启用的 #error 分支），
+  // 也可能漏检（真正要编译的那一支根本没被检查）。
+  for (const std::string& arg : userCompileArgs(opts)) args.push_back(arg);
   args.push_back("-fsyntax-only");
   args.push_back(src_path);
   std::vector<llvm::StringRef> refs;

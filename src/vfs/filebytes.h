@@ -24,6 +24,9 @@ class FileStore {
   static FileStore& instance();
 
   void put(const std::string& path, std::string content);
+  // 丢弃全部缓存内容。`--watch` 在同一个进程里反复展开，若不清空，
+  // 第二次展开会读到第一轮的头文件字节，改动静默丢失。
+  void clear();
   // 文件读不出来时返回 nullptr。
   const std::string* get(const std::string& path);
   // 路径不可读时返回 nullptr。
