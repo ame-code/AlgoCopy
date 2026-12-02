@@ -139,19 +139,28 @@ for (const name of cases) {
             problems.push("first output is not the pre-edit state, so the staleness check would be meaningless:\n" + before);
           } else {
             const header = join(copy, config.watch.editFile);
-            const text = readFileSync(header, "utf8");
-            writeFileSync(header, text.replace(config.watch.replace, config.watch.with));
-            const ok = await waitFor(() => {
-              if (!existsSync(outFile)) return false;
-              return reached(readFileSync(outFile, "utf8"));
-            }, 90000);
-            if (!ok) {
-              problems.push("--watch did not pick up the header change (still stale after 90s):\n" +
-                            "--- before ---\n" + before + "\n--- after ---\n" +
-                            (existsSync(outFile) ? readFileSync(outFile, "utf8") : "<missing>") + "\n--- log ---\n" + log);
+            // 同一份文件在 core.autocrlf=true 的检出里是 CRLF、在 CI 上可能是 LF，
+            // 用例不能依赖检出的换行形式，先归一再做替换。
+            const CRLF = new RegExp(String.fromCharCode(13) + String.fromCharCode(10), "g");
+            const text = readFileSync(header, "utf8").replace(CRLF, String.fromCharCode(10));
+            const replaced = text.replace(config.watch.replace, config.watch.with);
+            if (replaced === text) {
+              problems.push("case bug: " + JSON.stringify(config.watch.replace) + " does not occur in " +
+                            config.watch.editFile + ", so nothing was edited");
+            } else {
+              writeFileSync(header, replaced);
+              const ok = await waitFor(() => {
+                if (!existsSync(outFile)) return false;
+                return reached(readFileSync(outFile, "utf8"));
+              }, 90000);
+              if (!ok) {
+                problems.push("--watch did not pick up the header change (still stale after 90s):\n" +
+                              "--- before ---\n" + before + "\n--- after ---\n" +
+                              (existsSync(outFile) ? readFileSync(outFile, "utf8") : "<missing>") + "\n--- log ---\n" + log);
+              }
             }
           }
-        }
+          }
       } finally {
         child.kill();
       }
