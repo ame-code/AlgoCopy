@@ -16,7 +16,9 @@ $resource = Join-Path $root "build\clang-resource"
 if (Test-Path $resource) { Copy-Item -Recurse $resource (Join-Path $stage "clang-resource") }
 # Ship the packaged VSIX, not a bare folder: VS Code marks hand-copied folders
 # as obsolete and refuses to load them.
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "package-vsix.ps1") -Version $Version
+# 直接在当前进程里调用，不再启动子 PowerShell：省掉「用 5.1 还是 7」的选择，
+# 也避免子进程失败时被静默忽略（原写法不检查 $LASTEXITCODE）。
+& (Join-Path $PSScriptRoot "package-vsix.ps1") -Version $Version
 $vsix = Join-Path $dist ("algocopy-" + $Version + ".vsix")
 if (Test-Path $vsix) { Copy-Item $vsix (Join-Path $stage ("vscode-algocopy-" + $Version + ".vsix")) }
 Copy-Item (Join-Path $root "README.md") $stage

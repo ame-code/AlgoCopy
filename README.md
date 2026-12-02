@@ -117,7 +117,7 @@ node extensions/vscode/test/smoke.cjs
 
 ```bat
 scripts\build.bat                     :: 先构建
-powershell -File scripts\package.ps1  :: 产出 dist\algocopy-0.1.0-win64.zip
+pwsh -File scripts\package.ps1        :: 产出 dist\algocopy-0.1.0-win64.zip
 ```
 
 压缩包内容：`algocopy.exe`、`clang-resource/`（clang 内置头，缺失会导致 `float.h` 找不到）、`vscode-algocopy-0.1.0.vsix`（插件安装包，内嵌 CLI）、`README.md`、`FEATURES.md`、`docs/`。
@@ -125,7 +125,7 @@ powershell -File scripts\package.ps1  :: 产出 dist\algocopy-0.1.0-win64.zip
 插件单独打包成 VSIX（内嵌 `algocopy.exe` 与 `clang-resource/`，装完即用）：
 
 ```bat
-powershell -File scripts\package-vsix.ps1   :: 产出 dist\algocopy-0.1.0.vsix（约 23MB）
+pwsh -File scripts\package-vsix.ps1         :: 产出 dist\algocopy-0.1.0.vsix（约 23MB）
 ```
 
 改完代码后必须重新打包并覆盖安装，否则插件仍在跑旧包里内嵌的 CLI：

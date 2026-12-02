@@ -12,7 +12,7 @@
 # 仓库根目录执行；脚本会打包并调用 code --install-extension
 bash scripts/install-extension.sh        # Windows: scripts\install-extension.bat
 # 或手工：
-powershell -File scripts/package-vsix.ps1
+pwsh -File scripts/package-vsix.ps1
 code --install-extension dist/algocopy-0.1.0.vsix --force
 ```
 
