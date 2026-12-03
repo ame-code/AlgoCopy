@@ -1,0 +1,7 @@
+{
+  "std": "c++17",
+  "verify": true,
+  "args": ["--keep-conditions"],
+  "defines": ["LOCAL"],
+  "mustContain": ["#ifdef LOCAL"]
+}

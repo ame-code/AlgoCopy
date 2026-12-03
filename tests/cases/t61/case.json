@@ -1,0 +1,6 @@
+{
+  "std": "c++17",
+  "verify": true,
+  "args": ["--keep-conditions", "-U__GNUC__"],
+  "mustContain": ["#ifdef __GNUC__"]
+}

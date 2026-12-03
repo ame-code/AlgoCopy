@@ -2,8 +2,8 @@
 //   ① 原始多文件题解能编译并运行
 //   ② 展开后的单文件在相同选项下能编译
 //   ③ 同一输入下两个可执行文件的输出完全相同
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
@@ -25,6 +25,68 @@ function compileOne(args, label) {
   }
 }
 
+// --watch 用例要跑一个常驻子进程：改文件、等它重建、再比对输出。
+// 轮询等待直到条件成立或超时，避免用固定 sleep 拖慢整个回归。
+async function waitFor(predicate, timeoutMs, intervalMs = 100) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (predicate()) return true;
+    if (Date.now() > deadline) return false;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
+// 把用例目录整个复制到目标目录，返回副本路径。
+// watch 用例必须在副本上跑：就地改仓库里的源文件，被打断就会留下脏文件。
+// 用 cpSync 递归复制：早先只挑 isFile() 的条目，带子目录的用例（如 t30/sub）
+// 会被静默漏掉，副本看起来复制成功、实际少了内容。
+function copyCaseDir(from, to) {
+  rmSync(to, { recursive: true, force: true });
+  cpSync(from, to, { recursive: true });
+  return to;
+}
+
+// 把 case.json 里的 args 归一化：-I 的相对路径一律解析成基于仓库根的绝对路径。
+// 回归脚本从不 chdir，node 的 cwd、工具的 cwd、--watch 子进程的 cwd 三者并不相同
+// （watch 分支还会把子进程 cwd 换到 tests/out/<case>/<pid>），
+// 相对 -I 会让同一条用例随调用位置时红时绿。
+// 两种写法都要认：-Idir 与 -I dir。
+function normalizeArgs(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    const next = args[i + 1];
+    if ((a === "-I" || a === "-D" || a === "-U") && next !== undefined && !next.startsWith("-")) {
+      // 分离式：-I 要解析路径，-D/-U 原样带走。
+      out.push(a, a === "-I" ? resolve(root, next) : next);
+      i += 1;
+    } else if (a.length > 2 && a.startsWith("-I")) {
+      out.push("-I" + resolve(root, a.slice(2)));
+    } else {
+      out.push(a);
+    }
+  }
+  return out;
+}
+
+// 从（已归一化的）args 里挑出编译器也该看到的选项：-I/-D/-U。
+// 其余是工具自己的开关（--keep-conditions、--std=...），喂给 g++ 只会报未知参数。
+// 三阶段验证的前提是「同一套编译选项」，只喂工具不喂编译器就不成立。
+function compilerArgsFrom(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    const next = args[i + 1];
+    if ((a === "-I" || a === "-D" || a === "-U") && next !== undefined) {
+      out.push(a, next);
+      i += 1;
+    } else if (a.length > 1 && (a.startsWith("-I") || a.startsWith("-D") || a.startsWith("-U"))) {
+      out.push(a);
+    }
+  }
+  return out;
+}
+
 const cases = readdirSync(casesDir).filter((name) => statSync(join(casesDir, name)).isDirectory()).sort();
 let passed = 0;
 const failures = [];
@@ -39,6 +101,8 @@ for (const name of cases) {
   const expectError = config.expectError || null;
   const expectWarning = config.expectWarning || null;
   const defines = config.defines || [];
+  // 一次归一化，后面所有分支共用：负例、watch、正例都从这里取 args。
+  const argList = normalizeArgs(config.args || []);
   const outDir = join(workDir, name);
   const problems = [];
 
@@ -52,7 +116,7 @@ for (const name of cases) {
       const outputArgs = config.omitOutput ? [] : ["-o", join(outDir, "expanded.cpp")];
       const res = spawnSync(
         exe,
-        [main, ...outputArgs, "--std=" + std, ...defines.map((d) => "-D" + d), ...(config.args || [])],
+        [main, ...outputArgs, "--std=" + std, ...defines.map((d) => "-D" + d), ...argList],
         { encoding: "utf8", timeout: config.timeoutMs || 30000 },
       );
       if (res.status === 0) problems.push("expected a nonzero exit code");
@@ -72,6 +136,97 @@ for (const name of cases) {
       }
       continue;
     }
+    // watch 用例：起一个常驻 --watch，改头文件，确认输出真的跟着更新。
+    // 它不是三阶段验证的替代品，只补「同一进程反复展开」这条路径。
+    if (config.watch) {
+      const watch = config.watch;
+      // 整个用例目录先复制到 tests/out/<case>/<pid>/ 再跑：
+      //   - 不就地改仓库里的源文件，Ctrl+C / CI 超时打断也不会留下脏文件；
+      //   - 副本是干净的，上一轮残留的 expanded.cpp 不会让等待条件立刻成立。
+      //     曾经因为「不清产物 + 等文件存在」假通过：第二次跑回归时产物还在，
+      //     改头文件发生在子进程首轮展开之前，首轮读到的本来就是新内容；
+      //   - 目录名带 PID，同机并行跑两份回归不会互相覆盖。
+      const copy = copyCaseDir(dir, join(outDir, String(process.pid)));
+      const copyMain = join(copy, "main.cpp");
+      const outFile = join(copy, "expanded.cpp");
+      const extra = ["--std=" + std, ...defines.map((d) => "-D" + d), ...argList];
+      const child = spawn(exe, [copyMain, "-o", outFile, ...extra, "--watch"], {
+        cwd: copy,
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      let log = "";
+      child.stderr.on("data", (chunk) => { log += chunk; });
+      try {
+        // 等到首轮真的跑完（stderr 打出 watching），而不是等文件出现——
+        // 文件可能是上一轮留下的，那样改动就跑到首轮展开前面去了。
+        if (!(await waitFor(() => log.includes("watching "), 60000))) {
+          problems.push("--watch never reported it started within 60s:\n" + log);
+        } else if (!existsSync(outFile)) {
+          problems.push("--watch reported start but wrote no output:\n" + log);
+        } else {
+          // 判定同时用两种断言：
+          //   - expectBefore/expectAfter 是必须出现的文本，直接说明改了什么；
+          //   - countOf 是可选的次数断言。只靠 includes 不够：新值可能本来就是
+          //     旧值的一部分（旧 TAG "v0.1"、新 TAG "v0"），includes 会立刻判通过；
+          //     而守卫缓存那条缺陷只体现在次数上（1 次 vs 2 次），文本根本不变。
+          const countOf = (text, needle) => text.split(needle).length - 1;
+          const countHolds = (text, want) =>
+            !watch.countOf || countOf(text, watch.countOf.text) === want;
+          const before = readFileSync(outFile, "utf8");
+          // 首轮输出的必须是改之前的内容，否则「改后能看到新内容」证明不了任何事。
+          // 例外是 t59 那种「文本不变、只有次数变」的用例：此时 expectBefore 与
+          // expectAfter 相同，就不能要求首轮不含 expectAfter。
+          const beforeOk = before.includes(watch.expectBefore) &&
+                           (watch.expectAfter === watch.expectBefore ||
+                            !before.includes(watch.expectAfter)) &&
+                           countHolds(before, watch.countOf ? watch.countOf.before : 0);
+          if (!beforeOk) {
+            problems.push("first output is not the pre-edit state (expected " +
+                          JSON.stringify(watch.expectBefore) + ", not " +
+                          JSON.stringify(watch.expectAfter) +
+                          (watch.countOf ? ", and " + watch.countOf.before + " occurrence(s) of " +
+                                           JSON.stringify(watch.countOf.text) + " (got " +
+                                           countOf(before, watch.countOf.text) + ")" : "") +
+                          "), so the staleness check would be meaningless:\n" + before);
+          } else {
+            const header = join(copy, watch.editFile);
+            // 同一份文件在 core.autocrlf=true 的检出里是 CRLF、在 CI 上可能是 LF，
+            // 用例不能依赖检出的换行形式，先归一再做替换。
+            const CRLF = new RegExp(String.fromCharCode(13) + String.fromCharCode(10), "g");
+            const text = readFileSync(header, "utf8").replace(CRLF, String.fromCharCode(10));
+            const replaced = text.replace(watch.replace, watch.with);
+            if (replaced === text) {
+              problems.push("case bug: " + JSON.stringify(watch.replace) + " does not occur in " +
+                            watch.editFile + ", so nothing was edited");
+            } else {
+              writeFileSync(header, replaced);
+              const ok = await waitFor(() => {
+                if (!existsSync(outFile)) return false;
+                const now = readFileSync(outFile, "utf8");
+                return now.includes(watch.expectAfter) &&
+                       countHolds(now, watch.countOf ? watch.countOf.after : 1);
+              }, 90000);
+              if (!ok) {
+                problems.push("--watch did not pick up the header change (still stale after 90s):\n" +
+                              "--- before ---\n" + before + "\n--- after ---\n" +
+                              (existsSync(outFile) ? readFileSync(outFile, "utf8") : "<missing>") +
+                              "\n--- log ---\n" + log);
+              }
+            }
+          }
+        }
+      } finally {
+        child.kill();
+      }
+      if (problems.length === 0) {
+        passed += 1;
+        console.log("PASS " + name);
+      } else {
+        failures.push({ name, problems });
+        console.log("FAIL " + name);
+      }
+      continue;
+    }
     // 阶段 ①：编译原始多文件代码。
     // 可执行文件统一放到 ASCII 目录下：MinGW 的 ld 无法在含非 ASCII 字符的路径
     // 创建输出文件，否则「中文目录」用例会因为与本工具无关的原因失败。
@@ -82,7 +237,10 @@ for (const name of cases) {
     const expExe = join(buildDir, exeKey + "-expanded.exe");
     mkdirSync(outDir, { recursive: true });
     mkdirSync(buildDir, { recursive: true });
-    const stdArgs = ["-std=" + std, ...defines.map((d) => "-D" + d)];
+    // 用例写在 args 里的 -I/-D/-U 也要喂给 g++ 的两次编译：三阶段验证的前提是
+    // 「同一套编译选项」，只给工具不给编译器的话，靠 -I 才找得到的头在阶段 ①
+    // 就编译不过（t60 的 __has_include 就是这种形状），-U 更会让两版宏集不一致。
+    const stdArgs = ["-std=" + std, ...defines.map((d) => "-D" + d), ...compilerArgsFrom(argList)];
     const err1 = compileOne([...stdArgs, "-o", origExe, main], "stage 1 (original)");
     if (err1) problems.push(err1);
 
@@ -90,7 +248,7 @@ for (const name of cases) {
     // 用例里的 verify 会让工具用本脚本同一个 g++ 复查自己的输出，
     // 这样该开关不依赖 PATH。
     const verifyArgs = config.verify ? ["--verify", "--verify-cmd", gxx] : [];
-    const commonArgs = ["-o", expandedFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...(config.args || [])];
+    const commonArgs = ["-o", expandedFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList];
     // 用例里的 stdin 走 --stdin 路径：同样的源码从 stdin 进来而不是作为文件参数，
     // 输出必须逐字节一致。
     const expandArgs = config.stdin ? ["--stdin", "--stdin-name", main, ...commonArgs] : [main, ...commonArgs];
@@ -102,7 +260,7 @@ for (const name of cases) {
     });
     if (config.stdin && expandRes.status === 0) {
       const viaFile = join(outDir, "expanded-file.cpp");
-      const fileRes = spawnSync(exe, [main, "-o", viaFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...(config.args || [])], { encoding: "utf8" });
+      const fileRes = spawnSync(exe, [main, "-o", viaFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList], { encoding: "utf8" });
       if (fileRes.status !== 0) problems.push("file-mode expansion failed:\n" + fileRes.stderr);
       else if (existsSync(viaFile) && existsSync(expandedFile)) {
         if (readFileSync(viaFile, "utf8") !== readFileSync(expandedFile, "utf8"))

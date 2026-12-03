@@ -84,9 +84,13 @@ algocopy main.cpp -DLOCAL -DDEBUG -o local.cpp
 | `--stats-json` | stderr 打印一行 JSON：`{"file","included","kept","dropped","bytes","files"}`，给编辑器与 CI 解析，不污染 stdout |
 | `--line-directives` | 每个片段前插入 `#line <行> "<路径>"`，展开结果编译报错时仍指回源文件行号 |
 | `--watch` | 轮询主文件与所有参与展开的头文件（200ms），mtime 变化就重新展开并重写 `-o` 目标；必须配合 `-o` |
-| `--verify` / `--verify-cmd` | 展开后用 g++ `-fsyntax-only` 复查一遍，不通过则不写输出 |
+| `--verify` / `--verify-cmd` | 展开后用 g++ `-fsyntax-only` 复查一遍，不通过则不写输出；用的是**和展开完全相同**的 `-std/-I/-D/-U` |
 
 统计里的 `kept`/`dropped` 只统计顶层（翻译单元、命名空间、`extern "C"` 直属）的用户声明，不统计类成员。
+
+`--verify` 与展开共用同一份编译参数（`userCompileArgs()`）。这点不是可选的：只要两边宏集不一致，条件编译就会按两套代码求值——`--verify` 可能撞上根本没启用的 `#error` 分支而误报，也可能因为跳过真正要编译的那一支而漏检。
+
+代价是：既然 verify 拿得到 `-I`，它就**证明不了展开结果自包含**。如果输出里残留了 `#include "用户头"`，verify 照样通过，而提交到 OJ 才会失败。这个取舍是必要的（`--keep-conditions` 保留下来的非活动分支确实需要那些头），所以想确认「真的能独立编译」时，请在不带 `-I` 的目录里单独编一次展开结果。
 
 ## 7. 已知边界
 

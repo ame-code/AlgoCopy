@@ -17,7 +17,7 @@ AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展
 ## 当前行为
 
 - CLI 支持 `-I`、`-D`、`-U`、`--std=c++17|c++20|c++23|c++26`（也接受 `gnu++` 写法）、`--target`、文件或 stdin 输入，以及 stdout 或 `-o` 输出。默认显式宏集为 `ONLINE_JUDGE`，支持 `--no-default-defines`。解析失败会返回非零退出码并报告文件及行号。
-- 输出辅助：`-v` 打印文件数与保留/裁掉的声明数，`--stats-json` 往 stderr 打一行 JSON（`file/included/kept/dropped/bytes/files`），`--line-directives` 在每个片段前插 `#line` 让展开结果的报错指回源文件，`--watch` 监听主文件与所有参与展开的头文件并在变化时重新展开（必须配合 `-o`），`--verify`/`--verify-cmd` 用 g++ `-fsyntax-only` 复查输出后再落盘。
+- 输出辅助：`-v` 打印文件数与保留/裁掉的声明数，`--stats-json` 往 stderr 打一行 JSON（`file/included/kept/dropped/bytes/files`），`--line-directives` 在每个片段前插 `#line` 让展开结果的报错指回源文件，`--watch` 监听主文件与所有参与展开的头文件并在变化时重新展开（必须配合 `-o`），`--verify`/`--verify-cmd` 用 g++ `-fsyntax-only` 复查输出后再落盘。展开与 `--verify` 共用 `userCompileArgs()`，两边宏集不会漂移。
 - 用户头文件按包含顺序内联。守卫和 `#pragma once` 防止重复展开，无守卫头按实际预处理行为保留有意义的重复包含，无界包含环报错。系统头通过 `#include` 保留。已由先前 include 提供且有守卫的系统头可去重，`<cassert>` 和 `<assert.h>` 保留重包含语义。
 - 默认只输出启用的条件分支，并裁剪未引用的自由函数、可安全移除的变量、类型定义、模板家族及宏。根集合只有 `main`、有副作用的全局对象和 `[[maybe_unused]]`/`constructor`/`destructor` 函数；类、结构、联合、枚举与别名不在其中，没人引用就整段消失。被保留的类保留其成员，命名空间递归裁剪。`--keep-conditions` 保留所有分支与声明，走独立的 include 拼接路径。
 - VS Code 提供 `Ctrl+Shift+C`、命令面板和编辑器右键菜单。主要设置是 `algocopy.includePaths`、`algocopy.defines`、`algocopy.undefines`、`algocopy.std` 和 `algocopy.executablePath`。失败时查看 AlgoCopy 输出面板的实际 CLI 参数和完整诊断。
@@ -25,14 +25,17 @@ AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展
 
 ## 验证与交付快照
 
-- 最近一次完整验证为 2026-12-02，回归 **54/54**，插件冒烟通过。普通正例依次编译原始文件与展开文件，再对同一输入比较 stdout 和退出码。负例检查诊断及失败时的输出行为。
-- `t43` 覆盖空元组 CTAD、类模板依赖和 `using` 声明。`t44` 覆盖 `std::ranges`、`std::views` 的命名空间别名。`t45` 覆盖「未被使用的库模板特化随适配类型一起被裁」。`t46` 覆盖多声明符与宏生成声明，`t47` 覆盖 concept 与推导指引，`t48` 覆盖 ADL 自由运算符，`t49` 覆盖 `#pragma GCC` 行保留，`t50` 覆盖 C++26，`t51` 覆盖 `--verify`，`t52` 覆盖匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍，`t53` 覆盖未被引用的类型定义随引用图裁掉，`t54` 覆盖 `--line-directives` 的 `#line` 行号，`t55` 覆盖 `--stats-json` 的统计输出，`t56` 覆盖 `--watch` 缺少 `-o` 的负例。
+- 最近一次完整验证为 2026-12-03，回归 **60/60**，插件冒烟通过。普通正例依次编译原始文件与展开文件，再对同一输入比较 stdout 和退出码。负例检查诊断及失败时的输出行为。
+- `t43` 覆盖空元组 CTAD、类模板依赖和 `using` 声明。`t44` 覆盖 `std::ranges`、`std::views` 的命名空间别名。`t45` 覆盖「未被使用的库模板特化随适配类型一起被裁」。`t46` 覆盖多声明符与宏生成声明，`t47` 覆盖 concept 与推导指引，`t48` 覆盖 ADL 自由运算符，`t49` 覆盖 `#pragma GCC` 行保留，`t50` 覆盖 C++26，`t51` 覆盖 `--verify`，`t52` 覆盖匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍，`t53` 覆盖未被引用的类型定义随引用图裁掉，`t54` 覆盖 `--line-directives` 的 `#line` 行号，`t55` 覆盖 `--stats-json` 的统计输出，`t56` 覆盖 `--watch` 缺少 `-o` 的负例，`t57` 用真子进程验证 `--watch` 能读到改过的头文件（不是缓存字节），`t58` 验证 `--verify` 会转发用户的 `-D`，`t59` 验证 `--watch` 下把有守卫的头改成无守卫后，重复包含判定会跟着更新，`t60` 验证 `--verify` 会转发用户的 `-I`（靠 `--keep-conditions` 留下的 `#if __has_include("dep.hpp")` 把搜索路径变成硬依赖），`t61` 验证 `-U` 会转发给 verify（用编译器自带的 `__GNUC__` 做探针，且刻意不 include 系统头，否则 glibc 的 VARARGS 依赖会让两版都红），`t62` 验证 `-I`/`-D` 写成「选项 + 空格 + 值」的分离式时 harness 仍能正确转发。
 - 2026-12-02 的修复还让 `--target` 真正生效、`--std` 接受 c++26 与 gnu++ 写法、`-v` 同时报告保留与裁掉的声明数，VS Code 插件补上 `algocopy.target`/`keepConditions`/`verify` 三个设置。改动规则时用最小用例先验证展开前后可编译且行为一致。
-- `dist/algocopy-0.1.0.vsix`（24.1 MB）与 `dist/algocopy-0.1.0-win64.zip`（48.0 MB）于 2026-12-02 重新打包，包含本文件记录的全部修复。已用 `code --install-extension .\dist\algocopy-0.1.0.vsix --force` 覆盖安装，安装目录 `%USERPROFILE%\.vscode\extensions\algocopy.algocopy-0.1.0` 内嵌 CLI 的 SHA256 与 `build/algocopy.exe` 一致（`4ABC5128…EAF733`），`bin\clang-resource` 共 322 个文件。改代码后必须重跑两个打包脚本并重装，否则用户仍在跑旧 CLI。
+- `--watch` 在同一个进程里反复展开，因此 `expandTranslationUnit` 入口会清空两份进程级缓存：`FileStore`（文件字节）与 `clearHeaderGuardCache()`（守卫探测结论）。两者都永不失效，不清空的话头文件改动会被第一轮结果覆盖掉（`t57` 守字节、`t59` 守守卫判定）。
+- `dist/algocopy-0.1.0.vsix`（24.1 MB）与 `dist/algocopy-0.1.0-win64.zip`（48.0 MB）于 2026-12-03 重新打包，包含本文件记录的全部修复。已用 `code --install-extension .\dist\algocopy-0.1.0.vsix --force` 覆盖安装，`bin\clang-resource` 共 322 个文件。改代码后必须重跑两个打包脚本并重装，否则用户仍在跑旧 CLI。
+- 核对打包是否真的带上了新 CLI：**在同一检出内**，`build/algocopy.exe`（打包脚本读取的那份）、`dist/algocopy/algocopy.exe`、`dist/vsix/extension/bin/algocopy.exe` 与 `%USERPROFILE%\.vscode\extensions\algocopy.algocopy-0.1.0\bin\algocopy.exe` 的 SHA256 必须完全相同。别拿别的 worktree 或主检出的 `build/` 来比——每个检出各有一份 exe，彼此不同是正常的，按字面跨检出核对必然误报。这里也刻意**不记具体哈希值**：链接时间戳让同一份代码每次构建的哈希都变，写死一个值下次打包就立刻过期，还会让文档改动白白与人冲突。
 
 ## 构建、测试与打包
 
 - 已验证环境为 Windows 11、MSVC、CMake/Ninja 和 LLVM/Clang 23.1.5。项目源码以 C++20 构建，运行时解析标准由 `--std` 控制。LLVM 链接需要 zlib/zstd 静态库，可用 `pwsh -File scripts/build-deps.ps1` 准备，或通过 CMake 参数指定本机路径。
+- **改了头文件却像没改**多半是构建侧问题，不是 AlgoCopy 的缓存没清：`rules.ninja` 里 `msvc_deps_prefix` 若与 `cl.exe` 实际输出的 `注意: 包含文件:` 前缀对不上（中文 locale 下的乱码形式就会这样），ninja 的 `deps = msvc` 一条头文件依赖都记不下来，`ninja -t deps` 全是 `#deps 0`，于是改 `guards.h` 后 `ninja` 报 `no work to do`，测的仍是旧二进制。用 `VSLANG=1033` 或 ASCII locale 可绕开，或删掉 obj 强制重编。CI 是全新配置，不受影响。
 - 已配置的构建目录可在 MSVC 开发者环境中运行 `cmake --build build`。`scripts/build.bat` 含本机绝对路径，会先删除 `build/` 再配置，使用前核对路径。运行和分发时将 `clang-resource/` 与 CLI 放在同一目录。
 - 运行 `node tests/run_tests.mjs` 和 `node extensions/vscode/test/smoke.cjs`。回归脚本默认使用 `D:/mingw64/cur/bin/g++.exe`，可用 `GXX` 覆盖。新增回归放在 `tests/cases/`，通过 `case.json` 配置语言版本、编译宏、输入与断言。
 - `pwsh -File scripts/package-vsix.ps1` 生成内嵌 CLI 和资源头的 VSIX，`pwsh -File scripts/package.ps1` 生成 Windows ZIP。用 `code --install-extension .\dist\algocopy-0.1.0.vsix --force` 安装，再在 VS Code 重载窗口。

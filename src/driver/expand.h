@@ -29,6 +29,10 @@ struct ExpandResult {
 // 跑完整条流水线：解析、收集、裁剪、渲染。
 ExpandResult expandTranslationUnit(const Options& opts, const char* argv0);
 
+// 展开与 --verify 共用的用户侧编译参数：-std、-I、-D、-U，以及默认的 ONLINE_JUDGE。
+// 两边走同一个函数，避免「展开按一套宏求值、verify 按另一套检查」这类漂移。
+std::vector<std::string> userCompileArgs(const Options& opts);
+
 // --verify 的实现：把展开结果写进临时文件，交给目标编译器做一次 -fsyntax-only。
 // 失败时把编译器的诊断放进 errors（每条已带 algocopy: verify 前缀），返回 false。
 bool verifyExpandedCode(const Options& opts, const std::string& code,
