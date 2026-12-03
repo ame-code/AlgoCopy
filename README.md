@@ -106,7 +106,7 @@ E:/work/cpp/A.cpp:28:23: note: in instantiation of function template specializat
 ## 测试
 
 ```
-node tests/run_tests.mjs        # 58 个用例的三阶段验证
+node tests/run_tests.mjs        # 60 个用例的三阶段验证
 node extensions/vscode/test/smoke.cjs
 ```
 
@@ -119,7 +119,8 @@ node extensions/vscode/test/smoke.cjs
 未被引用的类型定义随引用图一起被裁、匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍、
 `--line-directives` 的 `#line` 行号、`--stats-json` 的统计输出、`--watch` 缺少 `-o` 的负例、
 `--watch` 真的能读到改过的头文件（子进程实测）、`--verify` 会转发用户的 `-D`、
-`--watch` 下把有守卫的头改成无守卫后重复包含判定跟着更新、`--verify` 会转发用户的 `-I`。
+`--watch` 下把有守卫的头改成无守卫后重复包含判定跟着更新、`--verify` 会转发用户的 `-I`、
+`--verify` 会转发用户的 `-U`、`-I`/`-D` 写成「选项 + 空格 + 值」的分离式时同样会被转发。
 
 ## 打包
 

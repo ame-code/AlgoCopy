@@ -25,12 +25,12 @@ AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展
 
 ## 验证与交付快照
 
-- 最近一次完整验证为 2026-12-03，回归 **58/58**，插件冒烟通过。普通正例依次编译原始文件与展开文件，再对同一输入比较 stdout 和退出码。负例检查诊断及失败时的输出行为。
-- `t43` 覆盖空元组 CTAD、类模板依赖和 `using` 声明。`t44` 覆盖 `std::ranges`、`std::views` 的命名空间别名。`t45` 覆盖「未被使用的库模板特化随适配类型一起被裁」。`t46` 覆盖多声明符与宏生成声明，`t47` 覆盖 concept 与推导指引，`t48` 覆盖 ADL 自由运算符，`t49` 覆盖 `#pragma GCC` 行保留，`t50` 覆盖 C++26，`t51` 覆盖 `--verify`，`t52` 覆盖匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍，`t53` 覆盖未被引用的类型定义随引用图裁掉，`t54` 覆盖 `--line-directives` 的 `#line` 行号，`t55` 覆盖 `--stats-json` 的统计输出，`t56` 覆盖 `--watch` 缺少 `-o` 的负例，`t57` 用真子进程验证 `--watch` 能读到改过的头文件（不是缓存字节），`t58` 验证 `--verify` 会转发用户的 `-D`，`t59` 验证 `--watch` 下把有守卫的头改成无守卫后，重复包含判定会跟着更新，`t60` 验证 `--verify` 会转发用户的 `-I`（靠 `--keep-conditions` 留下的 `#if __has_include("dep.hpp")` 把搜索路径变成硬依赖）。
+- 最近一次完整验证为 2026-12-03，回归 **60/60**，插件冒烟通过。普通正例依次编译原始文件与展开文件，再对同一输入比较 stdout 和退出码。负例检查诊断及失败时的输出行为。
+- `t43` 覆盖空元组 CTAD、类模板依赖和 `using` 声明。`t44` 覆盖 `std::ranges`、`std::views` 的命名空间别名。`t45` 覆盖「未被使用的库模板特化随适配类型一起被裁」。`t46` 覆盖多声明符与宏生成声明，`t47` 覆盖 concept 与推导指引，`t48` 覆盖 ADL 自由运算符，`t49` 覆盖 `#pragma GCC` 行保留，`t50` 覆盖 C++26，`t51` 覆盖 `--verify`，`t52` 覆盖匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍，`t53` 覆盖未被引用的类型定义随引用图裁掉，`t54` 覆盖 `--line-directives` 的 `#line` 行号，`t55` 覆盖 `--stats-json` 的统计输出，`t56` 覆盖 `--watch` 缺少 `-o` 的负例，`t57` 用真子进程验证 `--watch` 能读到改过的头文件（不是缓存字节），`t58` 验证 `--verify` 会转发用户的 `-D`，`t59` 验证 `--watch` 下把有守卫的头改成无守卫后，重复包含判定会跟着更新，`t60` 验证 `--verify` 会转发用户的 `-I`（靠 `--keep-conditions` 留下的 `#if __has_include("dep.hpp")` 把搜索路径变成硬依赖），`t61` 验证 `-U` 会转发给 verify（用编译器自带的 `__GNUC__` 做探针，且刻意不 include 系统头，否则 glibc 的 VARARGS 依赖会让两版都红），`t62` 验证 `-I`/`-D` 写成「选项 + 空格 + 值」的分离式时 harness 仍能正确转发。
 - 2026-12-02 的修复还让 `--target` 真正生效、`--std` 接受 c++26 与 gnu++ 写法、`-v` 同时报告保留与裁掉的声明数，VS Code 插件补上 `algocopy.target`/`keepConditions`/`verify` 三个设置。改动规则时用最小用例先验证展开前后可编译且行为一致。
 - `--watch` 在同一个进程里反复展开，因此 `expandTranslationUnit` 入口会清空两份进程级缓存：`FileStore`（文件字节）与 `clearHeaderGuardCache()`（守卫探测结论）。两者都永不失效，不清空的话头文件改动会被第一轮结果覆盖掉（`t57` 守字节、`t59` 守守卫判定）。
 - `dist/algocopy-0.1.0.vsix`（24.1 MB）与 `dist/algocopy-0.1.0-win64.zip`（48.0 MB）于 2026-12-03 重新打包，包含本文件记录的全部修复。已用 `code --install-extension .\dist\algocopy-0.1.0.vsix --force` 覆盖安装，`bin\clang-resource` 共 322 个文件。改代码后必须重跑两个打包脚本并重装，否则用户仍在跑旧 CLI。
-- 核对打包是否真的带上了新 CLI：`build/algocopy.exe`、`dist/algocopy/algocopy.exe`、`dist/vsix/extension/bin/algocopy.exe` 与 `%USERPROFILE%\.vscode\extensions\algocopy.algocopy-0.1.0\bin\algocopy.exe` 这四份的 SHA256 必须完全相同。这里刻意**不记具体哈希值**：链接时间戳让同一份代码每次构建的哈希都变，写死一个值下次打包就立刻过期，还会让文档改动白白与人冲突。
+- 核对打包是否真的带上了新 CLI：**在同一检出内**，`build/algocopy.exe`（打包脚本读取的那份）、`dist/algocopy/algocopy.exe`、`dist/vsix/extension/bin/algocopy.exe` 与 `%USERPROFILE%\.vscode\extensions\algocopy.algocopy-0.1.0\bin\algocopy.exe` 的 SHA256 必须完全相同。别拿别的 worktree 或主检出的 `build/` 来比——每个检出各有一份 exe，彼此不同是正常的，按字面跨检出核对必然误报。这里也刻意**不记具体哈希值**：链接时间戳让同一份代码每次构建的哈希都变，写死一个值下次打包就立刻过期，还会让文档改动白白与人冲突。
 
 ## 构建、测试与打包
 

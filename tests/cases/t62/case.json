@@ -1,0 +1,6 @@
+{
+  "std": "c++17",
+  "verify": true,
+  "args": ["--keep-conditions", "-I", "tests/cases/t62/inc", "-D", "ALGOLOCAL"],
+  "mustContain": ["__has_include(\"dep.hpp\")"]
+}

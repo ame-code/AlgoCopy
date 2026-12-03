@@ -46,6 +46,47 @@ function copyCaseDir(from, to) {
   return to;
 }
 
+// 把 case.json 里的 args 归一化：-I 的相对路径一律解析成基于仓库根的绝对路径。
+// 回归脚本从不 chdir，node 的 cwd、工具的 cwd、--watch 子进程的 cwd 三者并不相同
+// （watch 分支还会把子进程 cwd 换到 tests/out/<case>/<pid>），
+// 相对 -I 会让同一条用例随调用位置时红时绿。
+// 两种写法都要认：-Idir 与 -I dir。
+function normalizeArgs(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    const next = args[i + 1];
+    if ((a === "-I" || a === "-D" || a === "-U") && next !== undefined && !next.startsWith("-")) {
+      // 分离式：-I 要解析路径，-D/-U 原样带走。
+      out.push(a, a === "-I" ? resolve(root, next) : next);
+      i += 1;
+    } else if (a.length > 2 && a.startsWith("-I")) {
+      out.push("-I" + resolve(root, a.slice(2)));
+    } else {
+      out.push(a);
+    }
+  }
+  return out;
+}
+
+// 从（已归一化的）args 里挑出编译器也该看到的选项：-I/-D/-U。
+// 其余是工具自己的开关（--keep-conditions、--std=...），喂给 g++ 只会报未知参数。
+// 三阶段验证的前提是「同一套编译选项」，只喂工具不喂编译器就不成立。
+function compilerArgsFrom(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    const next = args[i + 1];
+    if ((a === "-I" || a === "-D" || a === "-U") && next !== undefined) {
+      out.push(a, next);
+      i += 1;
+    } else if (a.length > 1 && (a.startsWith("-I") || a.startsWith("-D") || a.startsWith("-U"))) {
+      out.push(a);
+    }
+  }
+  return out;
+}
+
 const cases = readdirSync(casesDir).filter((name) => statSync(join(casesDir, name)).isDirectory()).sort();
 let passed = 0;
 const failures = [];
@@ -60,6 +101,8 @@ for (const name of cases) {
   const expectError = config.expectError || null;
   const expectWarning = config.expectWarning || null;
   const defines = config.defines || [];
+  // 一次归一化，后面所有分支共用：负例、watch、正例都从这里取 args。
+  const argList = normalizeArgs(config.args || []);
   const outDir = join(workDir, name);
   const problems = [];
 
@@ -73,7 +116,7 @@ for (const name of cases) {
       const outputArgs = config.omitOutput ? [] : ["-o", join(outDir, "expanded.cpp")];
       const res = spawnSync(
         exe,
-        [main, ...outputArgs, "--std=" + std, ...defines.map((d) => "-D" + d), ...(config.args || [])],
+        [main, ...outputArgs, "--std=" + std, ...defines.map((d) => "-D" + d), ...argList],
         { encoding: "utf8", timeout: config.timeoutMs || 30000 },
       );
       if (res.status === 0) problems.push("expected a nonzero exit code");
@@ -106,7 +149,7 @@ for (const name of cases) {
       const copy = copyCaseDir(dir, join(outDir, String(process.pid)));
       const copyMain = join(copy, "main.cpp");
       const outFile = join(copy, "expanded.cpp");
-      const extra = ["--std=" + std, ...defines.map((d) => "-D" + d), ...(config.args || [])];
+      const extra = ["--std=" + std, ...defines.map((d) => "-D" + d), ...argList];
       const child = spawn(exe, [copyMain, "-o", outFile, ...extra, "--watch"], {
         cwd: copy,
         stdio: ["ignore", "ignore", "pipe"],
@@ -194,11 +237,10 @@ for (const name of cases) {
     const expExe = join(buildDir, exeKey + "-expanded.exe");
     mkdirSync(outDir, { recursive: true });
     mkdirSync(buildDir, { recursive: true });
-    // 用例写在 args 里的 -I 也要喂给 g++ 的两次编译：三阶段验证的前提是
+    // 用例写在 args 里的 -I/-D/-U 也要喂给 g++ 的两次编译：三阶段验证的前提是
     // 「同一套编译选项」，只给工具不给编译器的话，靠 -I 才找得到的头在阶段 ①
-    // 就编译不过（t60 的 __has_include 就是这种形状）。
-    const includeArgs = (config.args || []).filter((a) => a.startsWith("-I"));
-    const stdArgs = ["-std=" + std, ...defines.map((d) => "-D" + d), ...includeArgs];
+    // 就编译不过（t60 的 __has_include 就是这种形状），-U 更会让两版宏集不一致。
+    const stdArgs = ["-std=" + std, ...defines.map((d) => "-D" + d), ...compilerArgsFrom(argList)];
     const err1 = compileOne([...stdArgs, "-o", origExe, main], "stage 1 (original)");
     if (err1) problems.push(err1);
 
@@ -206,7 +248,7 @@ for (const name of cases) {
     // 用例里的 verify 会让工具用本脚本同一个 g++ 复查自己的输出，
     // 这样该开关不依赖 PATH。
     const verifyArgs = config.verify ? ["--verify", "--verify-cmd", gxx] : [];
-    const commonArgs = ["-o", expandedFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...(config.args || [])];
+    const commonArgs = ["-o", expandedFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList];
     // 用例里的 stdin 走 --stdin 路径：同样的源码从 stdin 进来而不是作为文件参数，
     // 输出必须逐字节一致。
     const expandArgs = config.stdin ? ["--stdin", "--stdin-name", main, ...commonArgs] : [main, ...commonArgs];
@@ -218,7 +260,7 @@ for (const name of cases) {
     });
     if (config.stdin && expandRes.status === 0) {
       const viaFile = join(outDir, "expanded-file.cpp");
-      const fileRes = spawnSync(exe, [main, "-o", viaFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...(config.args || [])], { encoding: "utf8" });
+      const fileRes = spawnSync(exe, [main, "-o", viaFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList], { encoding: "utf8" });
       if (fileRes.status !== 0) problems.push("file-mode expansion failed:\n" + fileRes.stderr);
       else if (existsSync(viaFile) && existsSync(expandedFile)) {
         if (readFileSync(viaFile, "utf8") !== readFileSync(expandedFile, "utf8"))
