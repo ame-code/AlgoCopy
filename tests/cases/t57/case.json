@@ -5,6 +5,7 @@
     "replace": "\"v0\"",
     "with": "\"v1\"",
     "expectBefore": "\"v0\"",
-    "expectAfter": "\"v1\""
+    "expectAfter": "\"v1\"",
+    "countOf": { "text": "\"v1\"", "before": 0, "after": 1 }
   }
 }

@@ -3,7 +3,7 @@
 //   ② 展开后的单文件在相同选项下能编译
 //   ③ 同一输入下两个可执行文件的输出完全相同
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
@@ -38,13 +38,11 @@ async function waitFor(predicate, timeoutMs, intervalMs = 100) {
 
 // 把用例目录整个复制到目标目录，返回副本路径。
 // watch 用例必须在副本上跑：就地改仓库里的源文件，被打断就会留下脏文件。
+// 用 cpSync 递归复制：早先只挑 isFile() 的条目，带子目录的用例（如 t30/sub）
+// 会被静默漏掉，副本看起来复制成功、实际少了内容。
 function copyCaseDir(from, to) {
   rmSync(to, { recursive: true, force: true });
-  mkdirSync(to, { recursive: true });
-  for (const entry of readdirSync(from, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    copyFileSync(join(from, entry.name), join(to, entry.name));
-  }
+  cpSync(from, to, { recursive: true });
   return to;
 }
 
@@ -98,12 +96,14 @@ for (const name of cases) {
     // watch 用例：起一个常驻 --watch，改头文件，确认输出真的跟着更新。
     // 它不是三阶段验证的替代品，只补「同一进程反复展开」这条路径。
     if (config.watch) {
-      // 整个用例目录先复制到 tests/out/<case>/ 再跑：
+      const watch = config.watch;
+      // 整个用例目录先复制到 tests/out/<case>/<pid>/ 再跑：
       //   - 不就地改仓库里的源文件，Ctrl+C / CI 超时打断也不会留下脏文件；
-      //   - 复制来的副本是干净的，上一轮残留的 expanded.cpp 不会让等待条件立刻成立。
-      // 曾经因为「不清产物 + 等文件存在」而假通过：第二次跑回归时产物还在，
-      // 改头文件发生在子进程首轮展开之前，首轮读到的本来就是新内容。
-      const copy = copyCaseDir(dir, outDir);
+      //   - 副本是干净的，上一轮残留的 expanded.cpp 不会让等待条件立刻成立。
+      //     曾经因为「不清产物 + 等文件存在」假通过：第二次跑回归时产物还在，
+      //     改头文件发生在子进程首轮展开之前，首轮读到的本来就是新内容；
+      //   - 目录名带 PID，同机并行跑两份回归不会互相覆盖。
+      const copy = copyCaseDir(dir, join(outDir, String(process.pid)));
       const copyMain = join(copy, "main.cpp");
       const outFile = join(copy, "expanded.cpp");
       const extra = ["--std=" + std, ...defines.map((d) => "-D" + d), ...(config.args || [])];
@@ -121,46 +121,57 @@ for (const name of cases) {
         } else if (!existsSync(outFile)) {
           problems.push("--watch reported start but wrote no output:\n" + log);
         } else {
-          // 判定条件可以是「出现某段文本」，也可以是「某段文本出现 N 次」——
-          // 守卫缓存那条缺陷只体现在次数上（1 次 vs 2 次）。
+          // 判定同时用两种断言：
+          //   - expectBefore/expectAfter 是必须出现的文本，直接说明改了什么；
+          //   - countOf 是可选的次数断言。只靠 includes 不够：新值可能本来就是
+          //     旧值的一部分（旧 TAG "v0.1"、新 TAG "v0"），includes 会立刻判通过；
+          //     而守卫缓存那条缺陷只体现在次数上（1 次 vs 2 次），文本根本不变。
           const countOf = (text, needle) => text.split(needle).length - 1;
-          const reached = (text) => {
-            if (config.watch.countOf) {
-              return countOf(text, config.watch.countOf.text) === config.watch.countOf.after;
-            }
-            return text.includes(config.watch.expectAfter);
-          };
+          const countHolds = (text, want) =>
+            !watch.countOf || countOf(text, watch.countOf.text) === want;
           const before = readFileSync(outFile, "utf8");
           // 首轮输出的必须是改之前的内容，否则「改后能看到新内容」证明不了任何事。
-          const beforeOk = config.watch.countOf
-            ? countOf(before, config.watch.countOf.text) === config.watch.countOf.before
-            : before.includes(config.watch.expectBefore);
+          // 例外是 t59 那种「文本不变、只有次数变」的用例：此时 expectBefore 与
+          // expectAfter 相同，就不能要求首轮不含 expectAfter。
+          const beforeOk = before.includes(watch.expectBefore) &&
+                           (watch.expectAfter === watch.expectBefore ||
+                            !before.includes(watch.expectAfter)) &&
+                           countHolds(before, watch.countOf ? watch.countOf.before : 0);
           if (!beforeOk) {
-            problems.push("first output is not the pre-edit state, so the staleness check would be meaningless:\n" + before);
+            problems.push("first output is not the pre-edit state (expected " +
+                          JSON.stringify(watch.expectBefore) + ", not " +
+                          JSON.stringify(watch.expectAfter) +
+                          (watch.countOf ? ", and " + watch.countOf.before + " occurrence(s) of " +
+                                           JSON.stringify(watch.countOf.text) + " (got " +
+                                           countOf(before, watch.countOf.text) + ")" : "") +
+                          "), so the staleness check would be meaningless:\n" + before);
           } else {
-            const header = join(copy, config.watch.editFile);
+            const header = join(copy, watch.editFile);
             // 同一份文件在 core.autocrlf=true 的检出里是 CRLF、在 CI 上可能是 LF，
             // 用例不能依赖检出的换行形式，先归一再做替换。
             const CRLF = new RegExp(String.fromCharCode(13) + String.fromCharCode(10), "g");
             const text = readFileSync(header, "utf8").replace(CRLF, String.fromCharCode(10));
-            const replaced = text.replace(config.watch.replace, config.watch.with);
+            const replaced = text.replace(watch.replace, watch.with);
             if (replaced === text) {
-              problems.push("case bug: " + JSON.stringify(config.watch.replace) + " does not occur in " +
-                            config.watch.editFile + ", so nothing was edited");
+              problems.push("case bug: " + JSON.stringify(watch.replace) + " does not occur in " +
+                            watch.editFile + ", so nothing was edited");
             } else {
               writeFileSync(header, replaced);
               const ok = await waitFor(() => {
                 if (!existsSync(outFile)) return false;
-                return reached(readFileSync(outFile, "utf8"));
+                const now = readFileSync(outFile, "utf8");
+                return now.includes(watch.expectAfter) &&
+                       countHolds(now, watch.countOf ? watch.countOf.after : 1);
               }, 90000);
               if (!ok) {
                 problems.push("--watch did not pick up the header change (still stale after 90s):\n" +
                               "--- before ---\n" + before + "\n--- after ---\n" +
-                              (existsSync(outFile) ? readFileSync(outFile, "utf8") : "<missing>") + "\n--- log ---\n" + log);
+                              (existsSync(outFile) ? readFileSync(outFile, "utf8") : "<missing>") +
+                              "\n--- log ---\n" + log);
               }
             }
           }
-          }
+        }
       } finally {
         child.kill();
       }
@@ -183,7 +194,11 @@ for (const name of cases) {
     const expExe = join(buildDir, exeKey + "-expanded.exe");
     mkdirSync(outDir, { recursive: true });
     mkdirSync(buildDir, { recursive: true });
-    const stdArgs = ["-std=" + std, ...defines.map((d) => "-D" + d)];
+    // 用例写在 args 里的 -I 也要喂给 g++ 的两次编译：三阶段验证的前提是
+    // 「同一套编译选项」，只给工具不给编译器的话，靠 -I 才找得到的头在阶段 ①
+    // 就编译不过（t60 的 __has_include 就是这种形状）。
+    const includeArgs = (config.args || []).filter((a) => a.startsWith("-I"));
+    const stdArgs = ["-std=" + std, ...defines.map((d) => "-D" + d), ...includeArgs];
     const err1 = compileOne([...stdArgs, "-o", origExe, main], "stage 1 (original)");
     if (err1) problems.push(err1);
 

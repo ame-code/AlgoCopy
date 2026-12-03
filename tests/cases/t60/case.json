@@ -1,0 +1,7 @@
+{
+  "std": "c++17",
+  "verify": true,
+  "args": ["--keep-conditions", "-Itests/cases/t60/inc"],
+  "mustContain": ["__has_include(\"dep.hpp\")"],
+  "mustNotContain": ["#include \"dep.hpp\""]
+}
