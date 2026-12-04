@@ -99,14 +99,16 @@ E:/work/cpp/A.cpp:28:23: note: in instantiation of function template specializat
 主文件开头连续的 `#include <...>`（空行与前导注释不算断开，遇到别的语句或 `#define` 就停止）会被当作前缀，在**后台子进程**里预编译成 PCH；下次同配置运行时用 `-include-pch` 加载，省掉重新解析 `<bits/stdc++.h>` 这一大块开销（实测 2.1s → 0.9s，工具自身的图分析与渲染只占 ~45ms）。
 
 - 缓存目录：`%LOCALAPPDATA%\AlgoCopy\pch`（无 `LOCALAPPDATA` 时退到临时目录），文件名是 16 位十六进制 key，只保留最近两份。
-- key 包含 clang 完整版本、目标三元组、`-std`、`-D/-U`、`-I` 顺序、resource-dir 与前缀文本本身，所以 `A.cpp` 建好的 PCH `B.cpp` 可以复用，配置一变就自动重建。
+- key 包含 clang 完整版本、缓存格式版本、目标三元组、`-std`、`-D/-U`、`-I` 顺序、resource-dir 与前缀文本本身，所以 `A.cpp` 建好的 PCH `B.cpp` 可以复用，配置一变就自动重建。
+- 前缀只收纳**系统头**。如果你用 `-I` 把某个目录加进搜索路径，又用 `#include <name.h>` 引入其中的头，那个头虽然写法上是尖括号，内容却仍属于"要内联展开"的用户代码。这类前缀会被整体放弃（同 key 留下 `.fail` 记录说明原因），下次照常走无缓存路径。原因是 PCH 会把头里的声明固化进 AST，预处理器不再重放那些文件，展开结果会静默缺掉函数与宏。
 - PCH 只是加速层：损坏或版本不匹配会被检测到，删除后按无缓存重跑一次，输出与冷跑**逐字节相同**（回归用例覆盖）。
 - 首次运行会多花一点时间在后台编译，本次输出不受影响。
+- 用 `ALGOCOPY_PCH_DIR` 可以把缓存指到别处（回归测试借此为每个用例隔离缓存，避免顶掉你自己那份）。
 
 ## 测试
 
 ```
-node tests/run_tests.mjs        # 60 个用例的三阶段验证
+node tests/run_tests.mjs        # 61 个用例的三阶段验证
 node extensions/vscode/test/smoke.cjs
 ```
 
@@ -172,6 +174,7 @@ bash scripts/install-extension.sh      # Windows 也可用 scripts\install-exten
 | `ALGOCOPY_TARGET` | 覆盖自动探测的目标三元组（默认 `g++ -dumpmachine`，MinGW 结果会规范化为 `*-w64-windows-gnu`） |
 | `ALGOCOPY_EXE` | VS Code 插件使用的可执行文件路径（仅次于 `algocopy.executablePath` 设置） |
 | `ALGOCOPY_NO_PCH` | 非空则禁用预编译头缓存（排查解析类问题或测量冷启动时用） |
+| `ALGOCOPY_PCH_DIR` | 覆盖 PCH 缓存目录（回归测试用它隔离每个用例的缓存） |
 | `LLVM_ROOT` | 构建时未传 `-DLLVM_ROOT` 时的默认 LLVM 目录 |
 
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

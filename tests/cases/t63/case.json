@@ -1,0 +1,7 @@
+{
+  "std": "c++17",
+  "args": ["-Itests/cases/t63/inc"],
+  "pchReuse": { "expectUsable": false },
+  "mustContain": ["int userlib_sum(", "#include <cstdio>"],
+  "mustNotContain": ["#include <userlib.hpp>"]
+}

@@ -11,6 +11,10 @@ const casesDir = join(root, "tests", "cases");
 const workDir = join(root, "tests", "out");
 const exe = join(root, "build", "algocopy.exe");
 const gxx = process.env.GXX || "D:/mingw64/cur/bin/g++.exe";
+// PCH 缓存默认是全局共享的（%LOCALAPPDATA%/AlgoCopy/pch，只保留最近两份）。
+// 回归若用它，既有被用户自己的记录挤掉的风险，也会因为命中别人的缓存而
+// 时快时慢、时对时错。每个用例跑在自己的独立缓存目录里。
+const pchRoot = join(workDir, "_pch");
 
 function run(cmd, args, options = {}) {
   return execFileSync(cmd, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], ...options });
@@ -249,6 +253,10 @@ for (const name of cases) {
     // 这样该开关不依赖 PATH。
     const verifyArgs = config.verify ? ["--verify", "--verify-cmd", gxx] : [];
     const commonArgs = ["-o", expandedFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList];
+    // 每个用例独占一份 PCH 缓存，避免互相驱逐、也避免踩到用户自己的缓存。
+    const casePchDir = join(pchRoot, name);
+    rmSync(casePchDir, { recursive: true, force: true });
+    const pchEnv = { ...process.env, ALGOCOPY_PCH_DIR: casePchDir };
     // 用例里的 stdin 走 --stdin 路径：同样的源码从 stdin 进来而不是作为文件参数，
     // 输出必须逐字节一致。
     const expandArgs = config.stdin ? ["--stdin", "--stdin-name", main, ...commonArgs] : [main, ...commonArgs];
@@ -257,6 +265,7 @@ for (const name of cases) {
     const expandRes = spawnSync(exe, expandArgs, {
       encoding: "utf8",
       input: config.stdin ? readFileSync(main) : undefined,
+      env: pchEnv,
     });
     if (config.stdin && expandRes.status === 0) {
       const viaFile = join(outDir, "expanded-file.cpp");
@@ -289,6 +298,50 @@ for (const name of cases) {
         const count = text.split(item.text).length - 1;
         if (count !== item.count)
           problems.push("expected " + item.count + " occurrence(s) of " + item.text + ", found " + count);
+      }
+      // pchReuse：先等 PCH 缓存落地，再跑一次并比对输出。
+      // PCH 是"只加速、不改输出"的层，因此热跑结果必须与冷跑逐字节相同。
+      // 这里刻意等缓存文件出现再重跑，而不是无条件重跑：PCH 是在分离子进程里
+      // 建的，抢跑会读到还没落盘的缓存，这条断言就测不到任何东西。
+      if (config.pchReuse) {
+        const firstOutput = readFileSync(expandedFile, "utf8");
+        const deadline = Date.now() + (config.pchReuse.waitMs || 60000);
+        const ready = () => {
+          if (!existsSync(casePchDir)) return false;
+          const files = readdirSync(casePchDir);
+          // 要么出了 .pch（可用），要么出了 .fail（被明确否决）；
+          // 后者对 t63 是正确结局，不能当成没就绪一直等下去。
+          return files.some((f) => f.endsWith(".pch")) || files.some((f) => f.endsWith(".fail"));
+        };
+        while (!ready() && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        if (!ready()) problems.push("PCH cache never settled within the timeout: " + casePchDir);
+        const pchFiles = existsSync(casePchDir) ? readdirSync(casePchDir) : [];
+        const hasUsable = pchFiles.some((f) => f.endsWith(".pch"));
+        if (config.pchReuse.expectUsable === false && hasUsable)
+          problems.push("expected the prefix to be rejected, but a PCH was built: " + pchFiles.join(", "));
+        if (config.pchReuse.expectUsable === true && !hasUsable)
+          problems.push("expected a PCH to be built, but only got: " + (pchFiles.join(", ") || "<nothing>"));
+        const warmFile = join(outDir, "expanded-warm.cpp");
+        const warmCommon = ["-o", warmFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList];
+        const warmArgs = config.stdin
+          ? ["--stdin", "--stdin-name", main, ...warmCommon]
+          : [main, ...warmCommon];
+        const warmRes = spawnSync(exe, warmArgs, {
+          encoding: "utf8",
+          input: config.stdin ? readFileSync(main) : undefined,
+          env: pchEnv,
+        });
+        if (warmRes.status !== 0) {
+          problems.push("warm (post-PCH) expansion failed:\n" + String(warmRes.stderr || ""));
+        } else if (readFileSync(warmFile, "utf8") !== firstOutput) {
+          problems.push("warm run with PCH differs from the cold run:\n--- cold ---\n" +
+                        firstOutput + "\n--- warm ---\n" + readFileSync(warmFile, "utf8"));
+        } else {
+          const errWarm = compileOne([...stdArgs, "-o", expExe, warmFile], "stage 2 (warm/expanded)");
+          if (errWarm) problems.push(errWarm);
+        }
       }
       const err2 = compileOne([...stdArgs, "-o", expExe, expandedFile], "stage 2 (expanded)");
       if (err2) problems.push(err2);
