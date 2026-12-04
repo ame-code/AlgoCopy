@@ -70,10 +70,10 @@ uint64_t fnv1a(const std::string& text) {
 std::string cacheDir() {
   std::error_code ec;
   std::filesystem::path dir;
-  // 测试或排查时可以把缓存指到别处：默认路径是全局共享的，
-  // 而 pruneCache 只留两份，回归用例会把用户自己的记录挤掉。
   // 环境变量必须按宽字符读：std::getenv 在 Windows 上给的是 ANSI 代码页字节，
-  // 含中文的目录名直接当 UTF-8 构造 path 会让 MSVC 的 path 校验 fail-fast。
+  // 含中文的路径直接当 UTF-8 构造 path 会让 MSVC 的 path 校验 fail-fast。
+  // ALGOCOPY_PCH_DIR 是排查与测试用的覆盖入口，默认路径是全局共享的，
+  // 而 pruneCache 只留两份，回归用例会把用户自己的记录挤掉。
 #ifdef _WIN32
   if (wchar_t* forced = _wgetenv(L"ALGOCOPY_PCH_DIR")) {
     if (*forced != 0) dir = std::filesystem::path(forced);
@@ -84,15 +84,17 @@ std::string cacheDir() {
   }
 #endif
   if (dir.empty()) {
-    std::string base;
 #ifdef _WIN32
-    if (const char* local = std::getenv("LOCALAPPDATA")) base = local;
+    // 账户名含中文时 LOCALAPPDATA 会带非 ASCII 路径，同样必须走宽字符。
+    if (wchar_t* local = _wgetenv(L"LOCALAPPDATA")) {
+      if (*local != 0) dir = std::filesystem::path(local) / "AlgoCopy" / "pch";
+    }
 #else
-    if (const char* home = std::getenv("HOME")) base = std::string(home) + "/.cache";
+    if (const char* home = std::getenv("HOME")) {
+      if (*home != 0) dir = pathOf(home) / ".cache" / "AlgoCopy" / "pch";
+    }
 #endif
-    if (!base.empty()) {
-      dir = pathOf(base) / "AlgoCopy" / "pch";
-    } else {
+    if (dir.empty()) {
       dir = std::filesystem::temp_directory_path(ec) / "algocopy-pch";
       ec.clear();
     }
@@ -127,9 +129,10 @@ class EnterCollector : public clang::PPCallbacks {
     const auto entry = sm_.getFileEntryRefForID(fid);
     if (!entry) return;
     // 主文件就是前缀本身，它永远是 C_User，不能算作「前缀里混进了用户头」。
-    // 除它之外出现 C_User，说明有个用户头经由 -I 被尖括号收了进来：
-    // 这类头的内容必须由渲染器内联展开，一旦进了 PCH，它的声明不再触发
-    // PPCallbacks，渲染器看不到，输出会静默丢掉它们。
+    // 除它之外出现 C_User，说明有个非系统头被收进了前缀（-I 目录里的尖括号
+    // include 是最常见的来源，-include、#include_next 也能命中）：这类头的内容
+    // 必须由渲染器内联展开，一旦进了 PCH，它的声明不再触发 PPCallbacks，
+    // 渲染器看不到，输出会静默丢掉它们。
     if (fid != sm_.getMainFileID() && kind == clang::SrcMgr::C_User && saw_user_ != nullptr) {
       if (std::getenv("AC_PCH_DEBUG"))
         std::fprintf(stderr, "PCH_USER %s\n", normalizePath(std::string(entry->getName())).c_str());
@@ -419,7 +422,7 @@ int runPchBuild(const std::string& job_path) {
   // 写 .fail 让后续运行跳到「无缓存」而不是每轮重试。
   if (ok && saw_user) {
     ok = false;
-    quiet.note("prefix mixes user headers (via -I / angled include); PCH disabled for it");
+    quiet.note("prefix pulls in a non-system header; PCH disabled for it");
   }
   if (ok) {
     const std::string entered_path = out_path.substr(0, out_path.size() - 4) + ".entered";

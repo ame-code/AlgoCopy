@@ -109,6 +109,12 @@ for (const name of cases) {
   const argList = normalizeArgs(config.args || []);
   const outDir = join(workDir, name);
   const problems = [];
+  // 每个用例独占一份 PCH 缓存，避免互相驱逐、也避免踩到用户自己的缓存。
+  // 放在这里而不是正例分支里，是因为 --watch 用例同样要隔离：
+  // 它的子进程会真的按 PCH 路径去建缓存，漏传就会写进 %LOCALAPPDATA%。
+  const casePchDir = join(pchRoot, name);
+  rmSync(casePchDir, { recursive: true, force: true });
+  const pchEnv = { ...process.env, ALGOCOPY_PCH_DIR: casePchDir };
 
   try {
     if (expectError) {
@@ -157,6 +163,7 @@ for (const name of cases) {
       const child = spawn(exe, [copyMain, "-o", outFile, ...extra, "--watch"], {
         cwd: copy,
         stdio: ["ignore", "ignore", "pipe"],
+        env: pchEnv,
       });
       let log = "";
       child.stderr.on("data", (chunk) => { log += chunk; });
@@ -253,10 +260,6 @@ for (const name of cases) {
     // 这样该开关不依赖 PATH。
     const verifyArgs = config.verify ? ["--verify", "--verify-cmd", gxx] : [];
     const commonArgs = ["-o", expandedFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList];
-    // 每个用例独占一份 PCH 缓存，避免互相驱逐、也避免踩到用户自己的缓存。
-    const casePchDir = join(pchRoot, name);
-    rmSync(casePchDir, { recursive: true, force: true });
-    const pchEnv = { ...process.env, ALGOCOPY_PCH_DIR: casePchDir };
     // 用例里的 stdin 走 --stdin 路径：同样的源码从 stdin 进来而不是作为文件参数，
     // 输出必须逐字节一致。
     const expandArgs = config.stdin ? ["--stdin", "--stdin-name", main, ...commonArgs] : [main, ...commonArgs];
@@ -305,6 +308,11 @@ for (const name of cases) {
       // 建的，抢跑会读到还没落盘的缓存，这条断言就测不到任何东西。
       if (config.pchReuse) {
         const firstOutput = readFileSync(expandedFile, "utf8");
+        // PCH 被整体关掉时（ALGOCOPY_NO_PCH）永远不会有缓存落地，
+        // 与其白等一分钟再报「超时」，不如直接指出前提不成立。
+        if (process.env.ALGOCOPY_NO_PCH) {
+          problems.push("pchReuse needs the PCH cache enabled, but ALGOCOPY_NO_PCH is set");
+        }
         const deadline = Date.now() + (config.pchReuse.waitMs || 60000);
         const ready = () => {
           if (!existsSync(casePchDir)) return false;
@@ -313,16 +321,32 @@ for (const name of cases) {
           // 后者对 t63 是正确结局，不能当成没就绪一直等下去。
           return files.some((f) => f.endsWith(".pch")) || files.some((f) => f.endsWith(".fail"));
         };
-        while (!ready() && Date.now() < deadline) {
+        while (!ready() && Date.now() < deadline && !process.env.ALGOCOPY_NO_PCH) {
           await new Promise((r) => setTimeout(r, 100));
         }
-        if (!ready()) problems.push("PCH cache never settled within the timeout: " + casePchDir);
+        if (!ready() && !process.env.ALGOCOPY_NO_PCH)
+          problems.push("PCH cache never settled within the timeout: " + casePchDir);
         const pchFiles = existsSync(casePchDir) ? readdirSync(casePchDir) : [];
         const hasUsable = pchFiles.some((f) => f.endsWith(".pch"));
         if (config.pchReuse.expectUsable === false && hasUsable)
           problems.push("expected the prefix to be rejected, but a PCH was built: " + pchFiles.join(", "));
         if (config.pchReuse.expectUsable === true && !hasUsable)
           problems.push("expected a PCH to be built, but only got: " + (pchFiles.join(", ") || "<nothing>"));
+        // expectFailReason：光看「没有 .pch」分不清两种结局——前缀被正确否决，
+        // 还是 PCH 根本没跑起来（后者同样没有 .pch，却是什么都没验证）。
+        // 要求 .fail 存在且写明否决理由，才算真的走到了拒绝分支。
+        if (config.pchReuse.expectFailReason) {
+          const failFile = pchFiles.find((f) => f.endsWith(".fail"));
+          if (!failFile) {
+            problems.push("expected a .fail marker explaining the rejection, but found: " +
+                          (pchFiles.join(", ") || "<nothing>"));
+          } else {
+            const reason = readFileSync(join(casePchDir, failFile), "utf8");
+            if (!reason.includes(config.pchReuse.expectFailReason))
+              problems.push("the .fail marker does not explain the rejection (expected " +
+                            JSON.stringify(config.pchReuse.expectFailReason) + "): " + reason);
+          }
+        }
         const warmFile = join(outDir, "expanded-warm.cpp");
         const warmCommon = ["-o", warmFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList];
         const warmArgs = config.stdin

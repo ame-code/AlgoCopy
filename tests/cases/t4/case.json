@@ -1,1 +1,2 @@
-{ "std": "c++17", "defines": [] }
+{ "std": "c++17", "defines": [],
+  "pchReuse": { "expectUsable": true } }
