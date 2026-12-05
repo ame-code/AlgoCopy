@@ -68,19 +68,36 @@ uint64_t fnv1a(const std::string& text) {
 }
 
 std::string cacheDir() {
-  std::string base;
-#ifdef _WIN32
-  if (const char* local = std::getenv("LOCALAPPDATA")) base = local;
-#else
-  if (const char* home = std::getenv("HOME")) base = std::string(home) + "/.cache";
-#endif
   std::error_code ec;
   std::filesystem::path dir;
-  if (!base.empty()) {
-    dir = std::filesystem::u8path(base) / "AlgoCopy" / "pch";
-  } else {
-    dir = std::filesystem::temp_directory_path(ec) / "algocopy-pch";
-    ec.clear();
+  // 环境变量必须按宽字符读：std::getenv 在 Windows 上给的是 ANSI 代码页字节，
+  // 含中文的路径直接当 UTF-8 构造 path 会让 MSVC 的 path 校验 fail-fast。
+  // ALGOCOPY_PCH_DIR 是排查与测试用的覆盖入口，默认路径是全局共享的，
+  // 而 pruneCache 只留两份，回归用例会把用户自己的记录挤掉。
+#ifdef _WIN32
+  if (wchar_t* forced = _wgetenv(L"ALGOCOPY_PCH_DIR")) {
+    if (*forced != 0) dir = std::filesystem::path(forced);
+  }
+#else
+  if (const char* forced = std::getenv("ALGOCOPY_PCH_DIR")) {
+    if (*forced != 0) dir = pathOf(forced);
+  }
+#endif
+  if (dir.empty()) {
+#ifdef _WIN32
+    // 账户名含中文时 LOCALAPPDATA 会带非 ASCII 路径，同样必须走宽字符。
+    if (wchar_t* local = _wgetenv(L"LOCALAPPDATA")) {
+      if (*local != 0) dir = std::filesystem::path(local) / "AlgoCopy" / "pch";
+    }
+#else
+    if (const char* home = std::getenv("HOME")) {
+      if (*home != 0) dir = pathOf(home) / ".cache" / "AlgoCopy" / "pch";
+    }
+#endif
+    if (dir.empty()) {
+      dir = std::filesystem::temp_directory_path(ec) / "algocopy-pch";
+      ec.clear();
+    }
   }
   std::filesystem::create_directories(dir, ec);
   if (!std::filesystem::is_directory(dir, ec)) return std::string();
@@ -97,28 +114,43 @@ std::string cacheDir() {
 // 因此它们的 include 行必须当作重复包含处理。
 class EnterCollector : public clang::PPCallbacks {
  public:
-  EnterCollector(clang::SourceManager& sm, std::set<std::string>* out)
-      : sm_(sm), out_(out) {}
+  EnterCollector(clang::SourceManager& sm, std::set<std::string>* out, bool* saw_user)
+      : sm_(sm), out_(out), saw_user_(saw_user) {}
 
   void FileChanged(clang::SourceLocation loc, FileChangeReason reason,
                    clang::SrcMgr::CharacteristicKind kind,
                    clang::FileID prev) override {
-    (void)kind;
     (void)prev;
     if (reason != clang::PPCallbacks::EnterFile) return;
-    if (const auto entry = sm_.getFileEntryRefForID(sm_.getFileID(loc)))
-      out_->insert(normalizePath(std::string(entry->getName())));
+    const clang::FileID fid = sm_.getFileID(loc);
+    if (fid.isInvalid()) return;
+    // clang 会把 <built-in> 之类的内存缓冲区也走一遍 EnterFile，它们没有
+    // FileEntry，kind 却报成 C_User；只认真正落到磁盘上的文件。
+    const auto entry = sm_.getFileEntryRefForID(fid);
+    if (!entry) return;
+    // 主文件就是前缀本身，它永远是 C_User，不能算作「前缀里混进了用户头」。
+    // 除它之外出现 C_User，说明有个非系统头被收进了前缀（-I 目录里的尖括号
+    // include 是最常见的来源，-include、#include_next 也能命中）：这类头的内容
+    // 必须由渲染器内联展开，一旦进了 PCH，它的声明不再触发 PPCallbacks，
+    // 渲染器看不到，输出会静默丢掉它们。
+    if (fid != sm_.getMainFileID() && kind == clang::SrcMgr::C_User && saw_user_ != nullptr) {
+      if (std::getenv("AC_PCH_DEBUG"))
+        std::fprintf(stderr, "PCH_USER %s\n", normalizePath(std::string(entry->getName())).c_str());
+      *saw_user_ = true;
+    }
+    out_->insert(normalizePath(std::string(entry->getName())));
   }
 
  private:
   clang::SourceManager& sm_;
   std::set<std::string>* out_;
+  bool* saw_user_;
 };
 
 class PchAction : public clang::GeneratePCHAction {
  public:
-  PchAction(std::string out, std::set<std::string>* entered)
-      : out_(std::move(out)), entered_(entered) {}
+  PchAction(std::string out, std::set<std::string>* entered, bool* saw_user)
+      : out_(std::move(out)), entered_(entered), saw_user_(saw_user) {}
 
   bool BeginSourceFileAction(clang::CompilerInstance& ci) override {
     ci.getFrontendOpts().OutputFile = out_;
@@ -129,7 +161,7 @@ class PchAction : public clang::GeneratePCHAction {
     if (entered_ != nullptr) {
       clang::CompilerInstance& ci = getCompilerInstance();
       ci.getPreprocessor().addPPCallbacks(
-          std::make_unique<EnterCollector>(ci.getSourceManager(), entered_));
+          std::make_unique<EnterCollector>(ci.getSourceManager(), entered_, saw_user_));
     }
     clang::GeneratePCHAction::ExecuteAction();
   }
@@ -137,20 +169,22 @@ class PchAction : public clang::GeneratePCHAction {
  private:
   std::string out_;
   std::set<std::string>* entered_ = nullptr;
+  bool* saw_user_ = nullptr;
 };
 
 class PchActionFactory : public clang::tooling::FrontendActionFactory {
  public:
-  PchActionFactory(std::string out, std::set<std::string>* entered)
-      : out_(std::move(out)), entered_(entered) {}
+  PchActionFactory(std::string out, std::set<std::string>* entered, bool* saw_user)
+      : out_(std::move(out)), entered_(entered), saw_user_(saw_user) {}
 
   std::unique_ptr<clang::FrontendAction> create() override {
-    return std::make_unique<PchAction>(out_, entered_);
+    return std::make_unique<PchAction>(out_, entered_, saw_user_);
   }
 
  private:
   std::string out_;
   std::set<std::string>* entered_;
+  bool* saw_user_;
 };
 
 // 收集导致 PCH 生成失败的错误；它们会写进 .fail 文件，
@@ -168,6 +202,14 @@ class SilentDiag : public clang::DiagnosticConsumer {
     }
   }
   const std::string& log() const { return log_; }
+
+  // 让调用方补充一条否决原因，和真正的编译错误一起写进 .fail。
+  void note(const std::string& text) {
+    if (log_.size() < 4000) {
+      log_ += text;
+      log_ += '\n';
+    }
+  }
 
  private:
   std::string log_;
@@ -243,6 +285,10 @@ PchPlan planPch(const std::string& main_text, const std::vector<std::string>& cm
   plan.cache_dir = cacheDir();
   if (plan.cache_dir.empty()) return plan;
   std::string material = clang::getClangFullVersion();
+  // 缓存格式版本：前缀的准入规则一旦变化（例如 v2 起拒绝混入用户头的记录），
+  // 旧 key 下那批坏记录必须整体失效，否则升级后用户仍会读到旧 PCH。
+  material += '\x1d';
+  material += "algocopy-pch-v2";
   for (const std::string& part : cmd) {
     material += '\x1f';
     material += part;
@@ -355,6 +401,7 @@ int runPchBuild(const std::string& job_path) {
   cmd.push_back(tmp);
 
   bool ok = false;
+  bool saw_user = false;
   std::set<std::string> entered;
   SilentDiag quiet;
   if (std::getenv("AC_PCH_DEBUG")) {
@@ -367,8 +414,15 @@ int runPchBuild(const std::string& job_path) {
     clang::tooling::ClangTool tool(db, sources);
     tool.setPrintErrorMessage(false);
     tool.setDiagnosticConsumer(&quiet);
-    PchActionFactory factory(tmp, &entered);
+    PchActionFactory factory(tmp, &entered, &saw_user);
     ok = tool.run(&factory) == 0 && fileExists(tmp);
+  }
+  // 前缀里混进了用户头：这条记录不能留下。PCH 会把那些头的内容藏进 AST，
+  // 渲染器再也看不到它们的声明，展开结果会静默缺函数与宏。
+  // 写 .fail 让后续运行跳到「无缓存」而不是每轮重试。
+  if (ok && saw_user) {
+    ok = false;
+    quiet.note("prefix pulls in a non-system header; PCH disabled for it");
   }
   if (ok) {
     const std::string entered_path = out_path.substr(0, out_path.size() - 4) + ".entered";
