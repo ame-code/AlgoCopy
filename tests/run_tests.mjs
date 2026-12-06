@@ -11,7 +11,7 @@ const casesDir = join(root, "tests", "cases");
 const workDir = join(root, "tests", "out");
 const exe = join(root, "build", "algocopy.exe");
 const gxx = process.env.GXX || "D:/mingw64/cur/bin/g++.exe";
-// PCH 缓存默认是全局共享的（%LOCALAPPDATA%/AlgoCopy/pch，只保留最近两份）。
+// PCH 缓存默认是全局共享的（%LOCALAPPDATA%/AlgoCopy/pch，默认保留最近 6 条）。
 // 回归若用它，既有被用户自己的记录挤掉的风险，也会因为命中别人的缓存而
 // 时快时慢、时对时错。每个用例跑在自己的独立缓存目录里。
 const pchRoot = join(workDir, "_pch");
@@ -401,6 +401,64 @@ for (const name of cases) {
   }
 }
 
+// PCH 保留量专项检查：缓存只留两条时，不同的系统头前缀会互相驱逐，
+// 用户在这些组合之间来回切换就永远吃不到缓存。这里在同一个缓存目录里
+// 依次跑若干个开头不同的翻译单元，确认它们的前缀记录能同时活下来。
+// 默认保留 6 条，所以探 4 条应当全部保留。
+async function checkPchRetention() {
+  const problems = [];
+  const cacheDir = join(workDir, "_pch-retention");
+  const dir = join(workDir, "_retention-src");
+  rmSync(cacheDir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  // 四种不同的系统头前缀，对应真实使用中不同的库组合。
+  const prefixes = [
+    ["<bits/stdc++.h>"],
+    ["<vector>", "<bits/stdc++.h>"],
+    ["<bits/stdc++.h>", "<cstddef>"],
+    ["<algorithm>", "<string>"],
+  ];
+  const files = prefixes.map((headers, i) => {
+    const file = join(dir, "ret" + i + ".cpp");
+    writeFileSync(file, headers.map((h) => "#include " + h).join("\n") +
+                         "\nint main() { return 0; }\n");
+    return file;
+  });
+  const env = { ...process.env, ALGOCOPY_PCH_DIR: cacheDir };
+  delete env.ALGOCOPY_PCH_KEEP;
+  const records = () => (existsSync(cacheDir) ? readdirSync(cacheDir) : [])
+    .filter((f) => f.endsWith(".pch") || f.endsWith(".fail")).length;
+  for (let i = 0; i < files.length; ++i) {
+    const res = spawnSync(exe, [files[i]], { encoding: "utf8", env });
+    if (res.status !== 0) {
+      problems.push("retention: expanding " + files[i] + " failed: " + res.stderr);
+    }
+    // 等这条记录落盘再跑下一个，否则后一次运行看不到前一次刚建的缓存。
+    const ready = await waitFor(() => records() >= i + 1, 60000);
+    if (!ready) problems.push("retention: PCH record " + (i + 1) + " never settled in " + cacheDir);
+  }
+  const built = existsSync(cacheDir) ? readdirSync(cacheDir).filter((f) => f.endsWith(".pch")) : [];
+  // 被淘汰说明保留量又变回了「两条」，这正是本检查要守住的回归。
+  if (built.length < prefixes.length) {
+    problems.push("PCH retention: expected at least " + prefixes.length +
+                  " prefixes to coexist, only " + built.length + " survived (" +
+                  (built.join(", ") || "<none>") + ")");
+  }
+  return problems;
+}
+
+const retentionProblems = await checkPchRetention();
+let totalChecks = cases.length;
+totalChecks += 1;
+if (retentionProblems.length === 0) {
+  passed += 1;
+  console.log("PASS pch-retention");
+} else {
+  failures.push({ name: "pch-retention", problems: retentionProblems });
+  console.log("FAIL pch-retention");
+}
+
 for (const failure of failures) {
   console.log("");
   console.log("=== " + failure.name);
@@ -408,5 +466,5 @@ for (const failure of failures) {
 }
 
 console.log("");
-console.log(passed + "/" + cases.length + " cases passed");
+console.log(passed + "/" + totalChecks + " cases passed");
 process.exit(failures.length === 0 ? 0 : 1);

@@ -67,10 +67,21 @@ void identWords(llvm::StringRef text, std::vector<std::string>& out) {
 
 Recorder::Recorder(SourceManager& sm) : sm_(sm) {}
 
+const std::string& Recorder::pathOfFid(FileID fid) const {
+  static const std::string kEmpty;
+  const unsigned key = hashOf(fid);
+  const auto hit = path_cache_.find(key);
+  if (hit != path_cache_.end()) return hit->second;
+  std::string path;
+  if (const auto entry = sm_.getFileEntryRefForID(fid))
+    path = normalizePath(std::string(entry->getName()));
+  return path_cache_.emplace(key, std::move(path)).first->second;
+}
+
 std::string Recorder::lineText(FileID fid, unsigned offset) const {
-  const auto entry = sm_.getFileEntryRefForID(fid);
-  if (!entry) return std::string();
-  const std::string* text = FileStore::instance().get(normalizePath(std::string(entry->getName())));
+  const std::string& path = pathOfFid(fid);
+  if (path.empty()) return std::string();
+  const std::string* text = FileStore::instance().get(path);
   if (!text) return std::string();
   const std::string& src = *text;
   unsigned begin = offset < src.size() ? offset : static_cast<unsigned>(src.size());
@@ -199,7 +210,7 @@ void Recorder::MacroDefined(const Token& name, const MacroDirective* md) {
   rec.text = lineText(fid, rec.offset);
   rec.name = std::string(name.getIdentifierInfo() ? name.getIdentifierInfo()->getName() : "");
   if (const MacroInfo* info = md->getMacroInfo()) rec.empty = info->getNumTokens() == 0;
-  if (const auto entry = sm_.getFileEntryRefForID(fid)) rec.path = normalizePath(std::string(entry->getName()));
+  rec.path = pathOfFid(fid);
   macros_.push_back(rec);
 }
 
@@ -223,7 +234,7 @@ void Recorder::MacroUndefined(const Token& name, const MacroDefinition& md,
   rec.order = order_++;
   rec.text = lineText(fid, rec.offset);
   rec.name = std::string(name.getIdentifierInfo() ? name.getIdentifierInfo()->getName() : "");
-  if (const auto entry = sm_.getFileEntryRefForID(fid)) rec.path = normalizePath(std::string(entry->getName()));
+  rec.path = pathOfFid(fid);
   macros_.push_back(rec);
 }
 
@@ -380,6 +391,16 @@ void Recorder::SourceRangeSkipped(clang::SourceRange range, clang::SourceLocatio
 void Recorder::finalize() {
   // FileChanged 只报告新进入的文件，父链接要从 source manager 反查回来：
   // getIncludeLoc(child) 就是打开该子文件的那条指令。
+  // 逐文件线性扫全部 include 记录是 O(文件数 × include 数)；这里先按
+  // (父 fid, 指令偏移) 建一张索引，同一位置的多条记录按原有顺序保留，
+  // 匹配时仍取第一条（与旧行为一致：重复 include 指令各自绑各自的子文件）。
+  std::map<std::pair<unsigned, unsigned>, std::vector<size_t>> by_site;
+  for (size_t i = 0; i < includes_.size(); ++i) {
+    const IncludeRecord& r = includes_[i];
+    if (r.child_fid != 0) continue;
+    by_site[{r.fid, r.offset}].push_back(i);
+  }
+  std::map<std::pair<unsigned, unsigned>, size_t> consumed;
   for (const FileID fid : file_ids_) {
     const SourceLocation inc = sm_.getIncludeLoc(fid);
     if (std::getenv("AC_DEBUG"))
@@ -388,16 +409,17 @@ void Recorder::finalize() {
     const SourceLocation exp = sm_.getExpansionLoc(inc);
     const FileID parent = sm_.getFileID(exp);
     if (parent.isInvalid()) continue;
-    const unsigned pf = hashOf(parent);
-    const unsigned off = sm_.getFileOffset(exp);
+    const auto key = std::make_pair(hashOf(parent), sm_.getFileOffset(exp));
     if (std::getenv("AC_DEBUG"))
-      std::fprintf(stderr, "[fin] child=%u parent=%u off=%u" "\n", hashOf(fid), pf, off);
-    for (IncludeRecord& r : includes_) {
-      if (r.child_fid != 0 || r.fid != pf || r.offset != off) continue;
-      r.child_fid = hashOf(fid);
-      if (const auto entry = sm_.getFileEntryRefForID(fid)) r.child_path = normalizePath(std::string(entry->getName()));
-      break;
-    }
+      std::fprintf(stderr, "[fin] child=%u parent=%u off=%u" "\n", hashOf(fid), key.first,
+                   key.second);
+    const auto slot = by_site.find(key);
+    if (slot == by_site.end()) continue;
+    size_t& next = consumed[key];
+    if (next >= slot->second.size()) continue;
+    IncludeRecord& r = includes_[slot->second[next++]];
+    r.child_fid = hashOf(fid);
+    r.child_path = pathOfFid(fid);
   }
   detectCycles();
 }
@@ -405,8 +427,8 @@ void Recorder::finalize() {
 void Recorder::detectCycles() {
   std::map<unsigned, std::string> paths;
   for (const FileID fid : file_ids_) {
-    if (const auto entry = sm_.getFileEntryRefForID(fid))
-      paths[hashOf(fid)] = normalizePath(std::string(entry->getName()));
+    const std::string& path = pathOfFid(fid);
+    if (!path.empty()) paths[hashOf(fid)] = path;
   }
   std::map<unsigned, unsigned> parent;
   for (const IncludeRecord& r : includes_) {

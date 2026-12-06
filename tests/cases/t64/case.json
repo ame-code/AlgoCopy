@@ -1,0 +1,6 @@
+{
+  "std": "c++17",
+  "pchReuse": { "expectUsable": true },
+  "mustContain": ["int helper(", "#include <bits/stdc++.h>"],
+  "mustNotContain": ["#include \"sub.h\""]
+}

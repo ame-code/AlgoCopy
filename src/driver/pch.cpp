@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -21,6 +22,7 @@
 #include <clang/Tooling/Tooling.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Program.h>
+#include <llvm/Support/Process.h>
 #include "vfs/utf8path.h"
 
 namespace algocopy {
@@ -65,6 +67,35 @@ uint64_t fnv1a(const std::string& text) {
     h *= 1099511628211ULL;
   }
   return h;
+}
+
+// 头文件搜索环境参与缓存键：相同的编译参数在不同工作目录或
+// CPATH/CPLUS_INCLUDE_PATH 下会解析到不同的头文件，复用同一条
+// PCH 会让渲染器看到与真实预处理不一致的声明集合。
+std::string includeEnvFingerprint() {
+  std::string out;
+  std::error_code ec;
+  const std::filesystem::path cwd = std::filesystem::current_path(ec);
+  if (!ec) {
+    const std::u8string u8 = cwd.generic_u8string();
+    out.assign(reinterpret_cast<const char*>(u8.data()), u8.size());
+  }
+  for (const char* name : {"CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH"}) {
+    out += '\x1c';
+    out += name;
+    out += '=';
+#ifdef _WIN32
+    // 环境变量里的非 ASCII 内容走宽字符读取，理由同 cacheDir。
+    const std::wstring wname(name, name + std::strlen(name));
+    if (const wchar_t* value = _wgetenv(wname.c_str())) {
+      const std::u8string u8 = std::filesystem::path(value).generic_u8string();
+      out.append(reinterpret_cast<const char*>(u8.data()), u8.size());
+    }
+#else
+    if (const char* value = std::getenv(name)) out += value;
+#endif
+  }
+  return out;
 }
 
 std::string cacheDir() {
@@ -219,13 +250,43 @@ bool fileExists(const std::string& path) {
   return !path.empty() && llvm::sys::fs::exists(path);
 }
 
+// 独占创建锁文件；已存在说明另一个进程正在构建同一个 key，
+// 这时不排队等待，直接跳过缓存构建（本次运行照常走无缓存路径）。
+bool acquireBuildLock(const std::string& path) {
+  if (path.empty()) return false;
+  std::error_code ec;
+  int fd = -1;
+  ec = llvm::sys::fs::openFileForWrite(path, fd, llvm::sys::fs::CD_CreateNew,
+                                       llvm::sys::fs::OF_None);
+  if (ec) return false;
+  llvm::sys::Process::SafelyCloseFileDescriptor(fd);
+  return true;
+}
+
 void removeFile(const std::string& path) {
   if (!path.empty()) llvm::sys::fs::remove(path);
 }
 
-// 让缓存不膨胀：三条记录就够覆盖常见的（调试/评测机、c++17/23）组合，
-// 又不会积累出一堆 30MB 的文件。
+// 缓存保留多少条记录。一条前缀对应一份 18MB 左右的 .pch，而不同语言标准、
+// -D 组合和项目开头常常落在不同的前缀上；留得太少会在它们之间来回切换时
+// 互相淘汰，每次都退回冷解析（约 1.6s）。默认 6 条约合 110MB。
+// ALGOCOPY_PCH_KEEP 可覆盖，取值 1..64，非法值退回默认。
+constexpr size_t kDefaultPchKeep = 6;
+
+size_t pchKeepLimit() {
+  const char* raw = std::getenv("ALGOCOPY_PCH_KEEP");
+  if (raw == nullptr || *raw == 0) return kDefaultPchKeep;
+  char* end = nullptr;
+  const long long value = std::strtoll(raw, &end, 10);
+  if (end == raw || value < 1 || value > 64) return kDefaultPchKeep;
+  return static_cast<size_t>(value);
+}
+
+// 删除最旧的记录，直到连同刚构建的那条在内不超过保留上限。
+// .fail 标记不参与淘汰：它是「这条前缀永远建不起来」的结论，删掉会让
+// 后续每次运行都重试一遍注定失败的构建。
 void pruneCache(const std::string& dir, const std::string& keep) {
+  const size_t limit = pchKeepLimit();
   std::error_code ec;
   std::vector<std::pair<std::filesystem::file_time_type, std::string>> entries;
   std::filesystem::directory_iterator it(dir, ec);
@@ -239,10 +300,11 @@ void pruneCache(const std::string& dir, const std::string& keep) {
     if (tec) continue;
     entries.emplace_back(when, entry.path().string());
   }
-  if (entries.size() < 2) return;
+  // 刚构建的那条占一个名额，其余按修改时间从新到旧保留 limit - 1 条。
+  if (entries.size() + 1 <= limit) return;
   std::sort(entries.begin(), entries.end(),
             [](const auto& a, const auto& b) { return a.first > b.first; });
-  for (size_t i = 1; i < entries.size(); ++i) {
+  for (size_t i = limit - 1; i < entries.size(); ++i) {
     const std::string pch = entries[i].second;
     llvm::sys::fs::remove(pch);
     const std::string stem = pch.substr(0, pch.size() - 4);
@@ -288,17 +350,20 @@ PchPlan planPch(const std::string& main_text, const std::vector<std::string>& cm
   // 缓存格式版本：前缀的准入规则一旦变化（例如 v2 起拒绝混入用户头的记录），
   // 旧 key 下那批坏记录必须整体失效，否则升级后用户仍会读到旧 PCH。
   material += '\x1d';
-  material += "algocopy-pch-v2";
+  material += "algocopy-pch-v3";
   for (const std::string& part : cmd) {
     material += '\x1f';
     material += part;
   }
   material += '\x1e';
   material += plan.prefix_text;
+  material += '\x1b';
+  material += includeEnvFingerprint();
   plan.key = hex64(fnv1a(material));
   plan.prefix_path = plan.cache_dir + "/" + plan.key + ".h";
   plan.pch_path = plan.cache_dir + "/" + plan.key + ".pch";
   plan.job_path = plan.cache_dir + "/" + plan.key + ".job";
+  plan.lock_path = plan.cache_dir + "/" + plan.key + ".lock";
   plan.entered_path = plan.cache_dir + "/" + plan.key + ".entered";
   plan.usable = fileExists(plan.pch_path);
   plan.buildable = !plan.usable && !fileExists(plan.cache_dir + "/" + plan.key + ".fail");
@@ -333,16 +398,26 @@ std::vector<std::string> readEnteredFiles(const std::string& path) {
 
 bool spawnPchBuild(const PchPlan& plan, const std::vector<std::string>& cmd,
                    const char* argv0) {
+  // 先抢占锁再写任务文件：多个进程同时命中同一个 key 时，
+  // 只有一个能成为构建者，其余直接放弃本轮缓存构建。
+  if (!acquireBuildLock(plan.lock_path)) return false;
   {
     std::ofstream job(algocopy::pathOf(plan.job_path), std::ios::binary | std::ios::trunc);
-    if (!job) return false;
+    if (!job) {
+      removeFile(plan.lock_path);
+      return false;
+    }
     job << "OUT\t" << plan.pch_path << '\n';
     job << "PREFIX\t" << plan.prefix_path << '\n';
     for (const std::string& arg : cmd) job << "ARG\t" << arg << '\n';
   }
   const std::string self =
       llvm::sys::fs::getMainExecutable(argv0, (void*)&spawnPchBuild);
-  if (self.empty()) return false;
+  if (self.empty()) {
+    removeFile(plan.job_path);
+    removeFile(plan.lock_path);
+    return false;
+  }
   const std::string arg_build = "--pch-build";
 #ifdef _WIN32
   const std::string nul = "NUL";
@@ -361,7 +436,12 @@ bool spawnPchBuild(const PchPlan& plan, const std::vector<std::string>& cmd,
   bool failed = false;
   llvm::sys::ExecuteNoWait(self, args, std::nullopt, redirects, 0, &err, &failed, nullptr,
                            true);
-  return !failed;
+  if (failed) {
+    removeFile(plan.job_path);
+    removeFile(plan.lock_path);
+    return false;
+  }
+  return true;
 }
 
 int runPchBuild(const std::string& job_path) {
@@ -395,7 +475,12 @@ int runPchBuild(const std::string& job_path) {
   }
   cmd.push_back("-x");
   cmd.push_back("c++-header");
-  const std::string tmp = out_path + ".tmp";
+  // 临时文件带上进程号：锁偶尔会因上一个构建者被强杀而残留，
+  // 唯一名字保证任何情况下都不会有两个构建者写同一个临时文件。
+  const std::string stem = out_path.substr(0, out_path.size() - 4);
+  const std::string pid = std::to_string(llvm::sys::Process::getProcessId());
+  const std::string tmp = stem + ".tmp." + pid;
+  const std::string entered_tmp = stem + ".entered.tmp." + pid;
   removeFile(tmp);
   cmd.push_back("-o");
   cmd.push_back(tmp);
@@ -425,20 +510,33 @@ int runPchBuild(const std::string& job_path) {
     quiet.note("prefix pulls in a non-system header; PCH disabled for it");
   }
   if (ok) {
-    const std::string entered_path = out_path.substr(0, out_path.size() - 4) + ".entered";
-    writeEnteredFiles(entered_path, std::vector<std::string>(entered.begin(), entered.end()));
-    llvm::sys::fs::remove(out_path);
-    ok = !llvm::sys::fs::rename(tmp, out_path);
+    const std::string entered_path = stem + ".entered";
+    // 先写附属清单的临时副本，再原子替换正式文件；.pch 最后发布，
+    // 这样读方永远不会看到「有 PCH、清单却是半截或旧版」的中间态。
+    const bool entered_ok = writeEnteredFiles(
+        entered_tmp, std::vector<std::string>(entered.begin(), entered.end()));
+    llvm::sys::fs::remove(entered_path);
+    ok = entered_ok && !llvm::sys::fs::rename(entered_tmp, entered_path);
+    if (ok) {
+      llvm::sys::fs::remove(out_path);
+      ok = !llvm::sys::fs::rename(tmp, out_path);
+    }
+    removeFile(entered_tmp);
     if (ok) pruneCache(std::filesystem::path(out_path).parent_path().string(),
                        std::filesystem::path(out_path).stem().string());
   }
   if (!ok) {
     removeFile(tmp);
-    std::string fail = out_path.substr(0, out_path.size() - 4) + ".fail";
-    std::ofstream marker(algocopy::pathOf(fail), std::ios::binary);
-    marker << (quiet.log().empty() ? "no diagnostics" : quiet.log());
+    // 写 .fail 之前先确认锁还在：锁被拿走说明另一个构建者已经接手同一个 key，
+    // 这时留下否决标记会和它刚发布的有效缓存打架。
+    const bool still_ours = fileExists(stem + ".lock");
+    if (still_ours) {
+      std::ofstream marker(algocopy::pathOf(stem + ".fail"), std::ios::binary);
+      marker << (quiet.log().empty() ? "no diagnostics" : quiet.log());
+    }
   }
   if (!std::getenv("AC_PCH_DEBUG")) removeFile(job_path);
+  removeFile(stem + ".lock");
   return ok ? 0 : 1;
 }
 

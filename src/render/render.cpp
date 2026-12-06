@@ -183,13 +183,20 @@ bool isPragmaLine(const std::string& text) {
 }
 
 // 构造 [begin, end) 区间的文本，同时把被预处理丢弃的区域剔除。
+// cuts 已按区间排序并合并：先二分到第一个可能相交的区间，再顺序拼接，
+// 否则每个声明片段都要从整个文件的第一个掩码开始扫。
 std::string sliceMasked(const llvm::StringRef buf, unsigned begin, unsigned end,
                         const std::vector<std::pair<unsigned, unsigned>>& cuts) {
   if (cuts.empty() || end <= begin) return buf.substr(begin, end - begin).str();
   std::string out;
   unsigned cursor = begin;
-  for (const auto& cut : cuts) {
-    if (cut.second <= cursor) continue;
+  const auto first = std::upper_bound(
+      cuts.begin(), cuts.end(), cursor,
+      [](unsigned value, const std::pair<unsigned, unsigned>& cut) {
+        return value < cut.second;
+      });
+  for (auto it = first; it != cuts.end(); ++it) {
+    const auto& cut = *it;
     if (cut.first >= end) break;
     if (cut.first > cursor) {
       const unsigned stop = std::min(cut.first, end);
@@ -316,6 +323,8 @@ class Renderer {
   const RenderInput& in_;
   std::map<unsigned, std::vector<std::pair<unsigned, unsigned>>> masks_;
   std::map<unsigned, Pieces> pieces_;
+  // 每个文件已出现片段区间的右端上界，用来跳过按偏移递增时的无谓扫描。
+  std::map<unsigned, unsigned> max_interval_end_;
   std::set<std::string> emitted_system_;
   std::set<std::string> seen_;
   std::vector<std::pair<unsigned, const Decl*>> usings_;
@@ -324,6 +333,8 @@ class Renderer {
   // 的「文件 + 下一行行号」，用于跳过连续片段之间不必要的重复指令。
   std::map<unsigned, clang::FileID> fid_ids_;
   std::map<unsigned, std::string> fid_paths_;
+  // --line-directives 的行号查找：每个文件一份换行偏移表，按偏移二分。
+  std::map<unsigned, std::vector<unsigned>> line_index_;
   unsigned line_fid_ = 0;
   unsigned line_next_ = 0;
 };
@@ -336,23 +347,30 @@ void Renderer::addPiece(unsigned fid, const Piece& piece) {
   // 所以只保留覆盖面更大的那一段：被已有片段完全包住的新片段丢弃，反过来则替换掉被
   // 包住的旧片段。花括号片段与 #include 片段不带区间，不参与这项比较。
   if (piece.child == 0 && piece.end > piece.offset) {
-    bool skip = false;
-    for (auto it = list.begin(); it != list.end();) {
-      if (it->child != 0 || it->end <= it->offset) {
+    unsigned& max_end = max_interval_end_[fid];
+    // 常见情形是声明按源文件偏移递增地到来：新片段整体落在所有既有区间之后，
+    // 既不可能被包住、也不可能包住别人，直接跳过下面的线性扫描。
+    // max_end 只增不减（被包住的旧片段删除后也不回填），因此它始终是上界，判定依然保守。
+    if (piece.offset < max_end) {
+      bool skip = false;
+      for (auto it = list.begin(); it != list.end();) {
+        if (it->child != 0 || it->end <= it->offset) {
+          ++it;
+          continue;
+        }
+        if (it->offset <= piece.offset && piece.end <= it->end) {
+          skip = true;
+          break;
+        }
+        if (piece.offset <= it->offset && it->end <= piece.end) {
+          it = list.erase(it);
+          continue;
+        }
         ++it;
-        continue;
       }
-      if (it->offset <= piece.offset && piece.end <= it->end) {
-        skip = true;
-        break;
-      }
-      if (piece.offset <= it->offset && it->end <= piece.end) {
-        it = list.erase(it);
-        continue;
-      }
-      ++it;
+      if (skip) return;
     }
-    if (skip) return;
+    max_end = std::max(max_end, piece.end);
   }
   list.push_back(piece);
 }
@@ -385,10 +403,17 @@ unsigned Renderer::emitLineDirective(std::string& out, unsigned fid, unsigned of
   if (id == fid_ids_.end()) return 0;
   const StringRef buf = in_.sm->getBufferOrFake(id->second).getBuffer();
   if (offset > buf.size()) return 0;
-  unsigned line = 1;
-  for (unsigned i = 0; i < offset; ++i) {
-    if (buf[i] == kLF) ++line;
+  // 每个片段的行号都要从文件头数换行；缓存一份换行偏移表后改成二分。
+  auto [slot, fresh] = line_index_.try_emplace(fid);
+  std::vector<unsigned>& newlines = slot->second;
+  if (fresh) {
+    for (unsigned i = 0; i < buf.size(); ++i) {
+      if (buf[i] == kLF) newlines.push_back(i);
+    }
   }
+  const unsigned line =
+      1 + static_cast<unsigned>(std::lower_bound(newlines.begin(), newlines.end(), offset) -
+                                newlines.begin());
   // 上一条 #line 已经建立了「这个文件的这一行」，连续片段之间不必重复。
   if (fid == line_fid_ && line == line_next_) return line;
   std::string escaped;
@@ -774,17 +799,29 @@ std::string Renderer::run() {
     const HeaderGuard guard = headerGuardOf(m.path);
     return !guard.macro.empty() && guard.macro == m.name;
   };
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (size_t i = 0; i < count; ++i) {
+  // 按宏名建倒排表，再沿名字做广度优先扩展：每轮全扫 count 条宏在
+  // 长依赖链上会退化成 O(宏数²)，而实际只需要处理「名字刚刚变成被引用」的那些。
+  std::map<std::string, std::vector<size_t>> by_name;
+  for (size_t i = 0; i < count; ++i) {
+    const MacroRecord& m = (*in_.macros)[i];
+    if (!m.name.empty()) by_name[m.name].push_back(i);
+  }
+  std::vector<std::string> pending(needed.begin(), needed.end());
+  for (size_t pos = 0; pos < pending.size(); ++pos) {
+    const auto hit = by_name.find(pending[pos]);
+    if (hit == by_name.end()) continue;
+    for (const size_t i : hit->second) {
       if (kept[i]) continue;
       const MacroRecord& m = (*in_.macros)[i];
       if (m.text.empty() || m.undef || isGuardDefine(m)) continue;
-      if (!needed.count(m.name)) continue;
       kept[i] = 1;
-      changed = true;
-      scanIdents(m.text, needed);
+      // 宏体里出现的名字也要继续检查：先把新增的名字收集起来再统一入队，
+      // 避免在迭代同一个 vector 时触发扩容。
+      std::set<std::string> introduced;
+      scanIdents(m.text, introduced);
+      for (const std::string& name : introduced) {
+        if (needed.insert(name).second) pending.push_back(name);
+      }
     }
   }
   std::set<std::string> defined;

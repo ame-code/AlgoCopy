@@ -348,37 +348,62 @@ class ExpandFactory : public clang::tooling::FrontendActionFactory {
 };
 
 // 向 PATH 里的 g++ 询问它的 target triple，好让 libstdc++ 的头文件能被解析到。
+// 探测要起一个子进程（Windows 上还要走一次命令行解析），--watch 会在同一进程里
+// 反复展开，所以把结论按 PATH 缓存起来；PATH 一变就重新探测，免得用了别的 g++。
+struct ToolchainProbe {
+  std::string target;
+  bool gpp_found = false;
+};
+
+const ToolchainProbe& probeToolchain() {
+  static std::string cached_path;
+  static ToolchainProbe cached;
+  const char* path = std::getenv("PATH");
+  const std::string path_now = path != nullptr ? path : "";
+  if (cached_path != path_now) {
+    cached_path = path_now;
+    cached = ToolchainProbe();
+    std::string out;
+#ifdef _WIN32
+    FILE* pipe = _popen("g++ -dumpmachine 2>NUL", "r");
+#else
+    FILE* pipe = popen("g++ -dumpmachine 2>/dev/null", "r");
+#endif
+    if (pipe != nullptr) {
+      cached.gpp_found = true;
+      char buf[256];
+      while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out += buf;
+#ifdef _WIN32
+      _pclose(pipe);
+#else
+      pclose(pipe);
+#endif
+    }
+    while (!out.empty() && (out.back() == 0x0A || out.back() == 0x0D || out.back() == ' '))
+      out.pop_back();
+    // GCC 报出来的是 ...-w64-mingw32；而 clang 要的是规范的 OS 部分。
+    const std::string kMingw = "-w64-mingw32";
+    if (out.size() > kMingw.size() &&
+        out.compare(out.size() - kMingw.size(), kMingw.size(), kMingw) == 0)
+      out = out.substr(0, out.size() - kMingw.size()) + "-w64-windows-gnu";
+    if (out.empty()) {
+      // PATH 里没有 g++：退到本构建所面向的工具链，
+      // 这样在 Windows 上 libstdc++ 的头文件仍然能解析到。
+#ifdef _WIN32
+      out = "x86_64-w64-windows-gnu";
+#endif
+      cached.gpp_found = false;
+    }
+    cached.target = out;
+  }
+  return cached;
+}
+
 std::string detectTarget() {
   if (const char* forced = std::getenv("ALGOCOPY_TARGET")) {
     if (*forced != 0) return forced;
   }
-  std::string out;
-#ifdef _WIN32
-  FILE* pipe = _popen("g++ -dumpmachine 2>NUL", "r");
-#else
-  FILE* pipe = popen("g++ -dumpmachine 2>/dev/null", "r");
-#endif
-  if (!pipe) return out;
-  char buf[256];
-  while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out += buf;
-#ifdef _WIN32
-  _pclose(pipe);
-#else
-  pclose(pipe);
-#endif
-  while (!out.empty() && (out.back() == 0x0A || out.back() == 0x0D || out.back() == ' ')) out.pop_back();
-  // GCC 报出来的是 ...-w64-mingw32；而 clang 要的是规范的 OS 部分。
-  const std::string kMingw = "-w64-mingw32";
-  if (out.size() > kMingw.size() && out.compare(out.size() - kMingw.size(), kMingw.size(), kMingw) == 0)
-    out = out.substr(0, out.size() - kMingw.size()) + "-w64-windows-gnu";
-  if (out.empty()) {
-    // PATH 里没有 g++：退到本构建所面向的工具链，
-    // 这样在 Windows 上 libstdc++ 的头文件仍然能解析到。
-#ifdef _WIN32
-    out = "x86_64-w64-windows-gnu";
-#endif
-  }
-  return out;
+  return probeToolchain().target;
 }
 std::string readFile(const std::string& path) {
   std::ifstream in(algocopy::pathOf(path), std::ios::binary);
@@ -472,7 +497,7 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
     // 先给一条能自诊断的提示，免得用户对着 'vector' file not found 无从下手。
     const char* forced = std::getenv("ALGOCOPY_TARGET");
     const bool forced_env = forced != nullptr && *forced != 0;
-    if (!forced_env && !llvm::sys::findProgramByName("g++")) {
+    if (!forced_env && !probeToolchain().gpp_found) {
       result.warnings.push_back(
           "algocopy: warning: g++ not found in PATH; the target triple was guessed as " +
           target +
