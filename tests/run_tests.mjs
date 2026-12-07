@@ -3,15 +3,30 @@
 //   ② 展开后的单文件在相同选项下能编译
 //   ③ 同一输入下两个可执行文件的输出完全相同
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const casesDir = join(root, "tests", "cases");
 const workDir = join(root, "tests", "out");
 const exe = join(root, "build", "algocopy.exe");
-const gxx = process.env.GXX || "D:/mingw64/cur/bin/g++.exe";
-// PCH 缓存默认是全局共享的（%LOCALAPPDATA%/AlgoCopy/pch，只保留最近两份）。
+// g++ 路径随开发环境迁移过（原先在 D:/mingw64）。这里按顺序探几个已知位置，
+// 都找不到就退回裸命令名，让 PATH 决定；显式设置 GXX 时永远以它为准。
+function findGxx() {
+  const candidates = [
+    process.env.GXX,
+    "D:/dev/dev-env/mingw64/cur/bin/g++.exe",
+    "D:/dev/dev-env/mingw64/16.2.0/bin/g++.exe",
+    "D:/mingw64/cur/bin/g++.exe",
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (!candidate.includes("/") && !candidate.includes("\\")) return candidate;
+    if (existsSync(candidate)) return candidate;
+  }
+  return "g++";
+}
+const gxx = findGxx();
+// PCH 缓存默认是全局共享的（%LOCALAPPDATA%/AlgoCopy/pch，默认保留最近 6 条）。
 // 回归若用它，既有被用户自己的记录挤掉的风险，也会因为命中别人的缓存而
 // 时快时慢、时对时错。每个用例跑在自己的独立缓存目录里。
 const pchRoot = join(workDir, "_pch");
@@ -401,6 +416,222 @@ for (const name of cases) {
   }
 }
 
+// PCH 保留量专项检查：缓存只留两条时，不同的系统头前缀会互相驱逐，
+// 用户在这些组合之间来回切换就永远吃不到缓存。这里在同一个缓存目录里
+// 依次跑若干个开头不同的翻译单元，确认它们的前缀记录能同时活下来。
+// 默认保留 6 条，所以探 4 条应当全部保留。
+async function checkPchRetention() {
+  const problems = [];
+  const cacheDir = join(workDir, "_pch-retention");
+  const dir = join(workDir, "_retention-src");
+  rmSync(cacheDir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  // 四种不同的系统头前缀，对应真实使用中不同的库组合。
+  const prefixes = [
+    ["<bits/stdc++.h>"],
+    ["<vector>", "<bits/stdc++.h>"],
+    ["<bits/stdc++.h>", "<cstddef>"],
+    ["<algorithm>", "<string>"],
+  ];
+  const files = prefixes.map((headers, i) => {
+    const file = join(dir, "ret" + i + ".cpp");
+    writeFileSync(file, headers.map((h) => "#include " + h).join("\n") +
+                         "\nint main() { return 0; }\n");
+    return file;
+  });
+  const env = { ...process.env, ALGOCOPY_PCH_DIR: cacheDir };
+  delete env.ALGOCOPY_PCH_KEEP;
+  const records = () => (existsSync(cacheDir) ? readdirSync(cacheDir) : [])
+    .filter((f) => f.endsWith(".pch") || f.endsWith(".fail")).length;
+  for (let i = 0; i < files.length; ++i) {
+    const res = spawnSync(exe, [files[i]], { encoding: "utf8", env });
+    if (res.status !== 0) {
+      problems.push("retention: expanding " + files[i] + " failed: " + res.stderr);
+    }
+    // 等这条记录落盘再跑下一个，否则后一次运行看不到前一次刚建的缓存。
+    const ready = await waitFor(() => records() >= i + 1, 60000);
+    if (!ready) problems.push("retention: PCH record " + (i + 1) + " never settled in " + cacheDir);
+  }
+  const built = existsSync(cacheDir) ? readdirSync(cacheDir).filter((f) => f.endsWith(".pch")) : [];
+  // 被淘汰说明保留量又变回了「两条」，这正是本检查要守住的回归。
+  if (built.length < prefixes.length) {
+    problems.push("PCH retention: expected at least " + prefixes.length +
+                  " prefixes to coexist, only " + built.length + " survived (" +
+                  (built.join(", ") || "<none>") + ")");
+  }
+  return problems;
+}
+
+const retentionProblems = await checkPchRetention();
+let totalChecks = cases.length;
+totalChecks += 1;
+if (retentionProblems.length === 0) {
+  passed += 1;
+  console.log("PASS pch-retention");
+} else {
+  failures.push({ name: "pch-retention", problems: retentionProblems });
+  console.log("FAIL pch-retention");
+}
+
+// PCH 并发专项检查：同一份冷缓存被多个进程同时请求时，只允许发生一次构建。
+// 用子进程写出的 PCH 临时文件数来数构建次数——那是每次 clang 落盘 PCH 时
+// 必然产生的中间文件，比 AC_PCH_DEBUG 更可靠（后者被重定向进 NUL）。
+async function checkPchConcurrency(processCount = 8) {
+  const problems = [];
+  const cacheDir = join(workDir, "_pch-concurrency");
+  rmSync(cacheDir, { recursive: true, force: true });
+  mkdirSync(cacheDir, { recursive: true });
+  const main = join(casesDir, "t18", "main.cpp");
+  const env = { ...process.env, ALGOCOPY_PCH_DIR: cacheDir };
+  delete env.ALGOCOPY_PCH_KEEP;
+  const tmpSeen = new Set();
+  const children = [];
+  for (let i = 0; i < processCount; ++i) {
+    const out = join(workDir, "_concurrency_" + i + ".cpp");
+    children.push(spawn(exe, [main, "-o", out], { env, stdio: "ignore" }));
+  }
+  // 边跑边采样：临时文件可能在构建结束时就消失，只在最后统计会漏。
+  const deadline = Date.now() + 180000;
+  while (Date.now() < deadline) {
+    if (existsSync(cacheDir)) {
+      for (const name of readdirSync(cacheDir)) if (name.includes(".tmp")) tmpSeen.add(name);
+    }
+    if (children.every((child) => child.exitCode !== null)) break;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  // 不 kill：父进程正常退出后，它 spawn 的 PCH 子进程还会继续构建。
+  // 提前杀掉会把锁留在缓存目录里，那条断言就测不到真实行为。
+  if (!children.every((child) => child.exitCode !== null)) {
+    problems.push("PCH concurrency: some expansions did not finish within the timeout");
+    for (const child of children) child.kill();
+  }
+  // 等后台构建把 .pch 落盘、放锁。
+  const lockGone = () => {
+    const files = existsSync(cacheDir) ? readdirSync(cacheDir) : [];
+    return !files.some((f) => f.endsWith(".lock") || f.endsWith(".job"));
+  };
+  const settled = await waitFor(lockGone, 120000);
+  if (!settled) {
+    problems.push("PCH concurrency: the background build did not release its lock within the timeout");
+  }
+  if (existsSync(cacheDir)) {
+    for (const name of readdirSync(cacheDir)) if (name.includes(".tmp")) tmpSeen.add(name);
+  }
+  const builds = tmpSeen.size;
+  if (builds !== 1) {
+    problems.push("PCH concurrency: " + processCount + " processes triggered " + builds +
+                  " builds, expected exactly 1 (" + [...tmpSeen].join(", ") + ")");
+  }
+  const leftovers = existsSync(cacheDir)
+    ? readdirSync(cacheDir).filter((f) => f.endsWith(".lock") || f.endsWith(".job"))
+    : [];
+  if (leftovers.length > 0) {
+    problems.push("PCH concurrency: leftover lock/job files after the run: " + leftovers.join(", "));
+  }
+  return problems;
+}
+
+// 残留锁回收：构建进程被强杀会留下 .lock，若无人接管，该 key 的 PCH
+// 就再也建不起来，而且全程静默。这里真建一份缓存、把锁换成「持有者早已
+// 退出」的样子、并删掉 .pch，确认下一次运行能重新建出来。
+async function checkStaleLockRecovery() {
+  const problems = [];
+  const cacheDir = join(workDir, "_pch-stale-lock");
+  rmSync(cacheDir, { recursive: true, force: true });
+  mkdirSync(cacheDir, { recursive: true });
+  const probe = join(workDir, "_stale_probe.cpp");
+  // 探针只 include 一个编译器内置头，不依赖 libstdc++ 的搜索路径；
+  // 放在 workDir 下而不是系统临时目录，避免 -I 相对路径的解析差异。
+  writeFileSync(probe, "#include <stddef.h>\nint main() { return 0; }\n");
+  const env = { ...process.env, ALGOCOPY_PCH_DIR: cacheDir };
+  const hasPch = () => existsSync(cacheDir) && readdirSync(cacheDir).some((f) => f.endsWith(".pch"));
+  spawnSync(exe, [probe], { encoding: "utf8", env });
+  const first = await waitFor(hasPch, 60000);
+  if (!first) {
+    problems.push("stale lock: the baseline PCH never appeared, cannot test recovery");
+    return problems;
+  }
+  // 把缓存删掉，换成一把属于已退出进程的锁——这正是「构建者被强杀」的残留状态。
+  const stem = readdirSync(cacheDir).find((f) => f.endsWith(".pch")).replace(/\.pch$/, "");
+  for (const ext of [".pch", ".entered"]) rmSync(join(cacheDir, stem + ext), { force: true });
+  writeFileSync(join(cacheDir, stem + ".lock"), "999999 1\n");
+  spawnSync(exe, [probe], { encoding: "utf8", env });
+  const recovered = await waitFor(hasPch, 90000);
+  if (!recovered) {
+    problems.push("stale lock: a lock left by a dead process permanently disabled PCH for that key");
+  }
+  return problems;
+}
+
+const concurrencyProblems = await checkPchConcurrency();
+totalChecks += 1;
+if (concurrencyProblems.length === 0) {
+  passed += 1;
+  console.log("PASS pch-concurrency");
+} else {
+  failures.push({ name: "pch-concurrency", problems: concurrencyProblems });
+  console.log("FAIL pch-concurrency");
+}
+
+const staleProblems = await checkStaleLockRecovery();
+totalChecks += 1;
+if (staleProblems.length === 0) {
+  passed += 1;
+  console.log("PASS pch-stale-lock");
+} else {
+  failures.push({ name: "pch-stale-lock", problems: staleProblems });
+  console.log("FAIL pch-stale-lock");
+}
+
+// 陈旧临时文件回收：构建被强杀会留下 18MB 的 <key>.tmp-<随机>.<pid>.tmp。
+// 这类文件既不占保留量、也不被 pch-concurrency 的「残留 .lock/.job」断言覆盖，
+// 会一直堆积；更糟的是它们骗过了 ALGOCOPY_PCH_KEEP 想守的磁盘预算。
+async function checkStaleTempCleanup() {
+  const problems = [];
+  const cacheDir = join(workDir, "_pch-temp-cleanup");
+  rmSync(cacheDir, { recursive: true, force: true });
+  mkdirSync(cacheDir, { recursive: true });
+  // 两种真实形态都要覆盖：clang 写的是「.tmp-<随机>.<pid>.tmp」，
+  // 而我们自己的构建用「.tmp.<pid>」。按字面找 ".tmp." 会漏掉前者。
+  const stale = [
+    "aabbccdd11223344.tmp-2a14c29f.11496.tmp",
+    "aabbccdd11223344.tmp.99999",
+  ];
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  for (const name of stale) {
+    const file = join(cacheDir, name);
+    writeFileSync(file, "stale");
+    utimesSync(file, old, old);
+  }
+  const probe = join(workDir, "_temp_probe.cpp");
+  writeFileSync(probe, "#include <stddef.h>\nint main() { return 0; }\n");
+  const env = { ...process.env, ALGOCOPY_PCH_DIR: cacheDir };
+  spawnSync(exe, [probe], { encoding: "utf8", env });
+  const hasPch = () => existsSync(cacheDir) && readdirSync(cacheDir).some((f) => f.endsWith(".pch"));
+  const built = await waitFor(hasPch, 60000);
+  if (!built) {
+    problems.push("stale temp: the baseline PCH never appeared, cannot test cleanup");
+    return problems;
+  }
+  const survived = readdirSync(cacheDir).filter((f) => f.includes(".tmp"));
+  if (survived.length > 0) {
+    problems.push("stale temp: pruneCache did not reclaim leftover temp files: " +
+                  survived.join(", "));
+  }
+  return problems;
+}
+
+const tempCleanupProblems = await checkStaleTempCleanup();
+totalChecks += 1;
+if (tempCleanupProblems.length === 0) {
+  passed += 1;
+  console.log("PASS pch-temp-cleanup");
+} else {
+  failures.push({ name: "pch-temp-cleanup", problems: tempCleanupProblems });
+  console.log("FAIL pch-temp-cleanup");
+}
+
 for (const failure of failures) {
   console.log("");
   console.log("=== " + failure.name);
@@ -408,5 +639,5 @@ for (const failure of failures) {
 }
 
 console.log("");
-console.log(passed + "/" + cases.length + " cases passed");
+console.log(passed + "/" + totalChecks + " cases passed");
 process.exit(failures.length === 0 ? 0 : 1);

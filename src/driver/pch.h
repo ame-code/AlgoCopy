@@ -15,6 +15,7 @@ struct PchPlan {
   std::string prefix_path;   // <key>.h   —— 子进程据此编译出 PCH 的源文件
   std::string pch_path;      // <key>.pch
   std::string job_path;      // <key>.job —— 交给分离子进程的任务文件
+  std::string lock_path;     // <key>.lock —— 同一 key 只允许一个构建者
   std::string entered_path;  // <key>.entered —— 前缀拉进来的头文件清单
   bool usable = false;       // <key>.pch 已存在且能加载
   bool buildable = false;    // 尚无记录，且没有过一次硬失败
@@ -32,14 +33,22 @@ PchPlan planPch(const std::string& main_text, const std::vector<std::string>& cm
 bool writePchPrefix(const PchPlan& plan);
 
 // 写出任务文件并以分离方式启动 "algocopy --pch-build <job>"。
-bool spawnPchBuild(const PchPlan& plan, const std::vector<std::string>& cmd,
-                   const char* argv0);
+// Skipped 表示另一个进程已持有该 key 的锁，本轮不再重复构建；
+// 它与 Failed（真的启动不了）必须分开，否则调用方的回退会绕过锁。
+enum class PchSpawnResult { Spawned, Skipped, Failed };
+PchSpawnResult spawnPchBuild(const PchPlan& plan, const std::vector<std::string>& cmd,
+                             const char* argv0);
 
 // --pch-build 的子进程入口。
 int runPchBuild(const std::string& job_path);
 
 // 丢弃被 clang 拒绝的缓存记录，连同它的附属文件。
 void dropPch(const PchPlan& plan);
+
+// 该 key 现在是否已经有可用缓存（或已被明确否决）。
+// 调用方必须在真正动手构建前重新问一次：冷启动前端要一两秒，
+// 这期间别的进程可能已经把同一份 PCH 建好了。
+bool pchIsAvailable(const PchPlan& plan);
 
 // 当某条诊断表明问题出在缓存记录本身时返回真，
 // 这种情况下必须不带缓存重跑一次。

@@ -130,6 +130,9 @@ class Recorder : public clang::PPCallbacks {
 
  private:
   std::string lineText(clang::FileID fid, unsigned offset) const;
+  // 同一个 FileID 的规范化路径只需算一次：normalizePath 会走
+  // weakly_canonical，而预处理回调的每条 include/宏都问一次。
+  const std::string& pathOfFid(clang::FileID fid) const;
   void maskDirective(clang::SourceLocation loc);
   void maskSpan(clang::SourceLocation begin, clang::SourceLocation end);
   void checkCondition(clang::SourceLocation loc, clang::SourceRange cond);
@@ -149,6 +152,7 @@ class Recorder : public clang::PPCallbacks {
   std::vector<std::string> assumed_;
   clang::Preprocessor* pp_ = nullptr;
   std::map<unsigned, unsigned> enter_order_;
+  mutable std::map<unsigned, std::string> path_cache_;
   unsigned order_ = 0;
 };
 
