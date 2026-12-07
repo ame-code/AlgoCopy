@@ -435,7 +435,11 @@ void pruneCache(const std::string& dir, const std::string& keep) {
       std::filesystem::file_time_type::clock::now() - std::chrono::hours(1);
   for (const auto& entry : it) {
     const std::string name = entry.path().filename().string();
-    if (name.find(".tmp.") != std::string::npos) {
+    // clang 写 PCH 的临时文件叫 <key>.tmp-<随机>.<pid>.tmp，注意第一段是
+    // 「.tmp-」而不是「.tmp.」，按字面找 ".tmp." 一个都匹配不上。
+    // 这里只用「文件名里出现 .tmp」这个更宽的判据：真正的缓存文件只有
+    // .pch/.h/.entered/.job/.lock/.fail，不会被误伤。
+    if (name.find(".tmp") != std::string::npos) {
       std::error_code tec;
       const auto when = std::filesystem::last_write_time(entry.path(), tec);
       if (!tec && when < stale_before) removeFile(entry.path().string());

@@ -3,14 +3,29 @@
 //   ② 展开后的单文件在相同选项下能编译
 //   ③ 同一输入下两个可执行文件的输出完全相同
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const casesDir = join(root, "tests", "cases");
 const workDir = join(root, "tests", "out");
 const exe = join(root, "build", "algocopy.exe");
-const gxx = process.env.GXX || "D:/mingw64/cur/bin/g++.exe";
+// g++ 路径随开发环境迁移过（原先在 D:/mingw64）。这里按顺序探几个已知位置，
+// 都找不到就退回裸命令名，让 PATH 决定；显式设置 GXX 时永远以它为准。
+function findGxx() {
+  const candidates = [
+    process.env.GXX,
+    "D:/dev/dev-env/mingw64/cur/bin/g++.exe",
+    "D:/dev/dev-env/mingw64/16.2.0/bin/g++.exe",
+    "D:/mingw64/cur/bin/g++.exe",
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (!candidate.includes("/") && !candidate.includes("\\")) return candidate;
+    if (existsSync(candidate)) return candidate;
+  }
+  return "g++";
+}
+const gxx = findGxx();
 // PCH 缓存默认是全局共享的（%LOCALAPPDATA%/AlgoCopy/pch，默认保留最近 6 条）。
 // 回归若用它，既有被用户自己的记录挤掉的风险，也会因为命中别人的缓存而
 // 时快时慢、时对时错。每个用例跑在自己的独立缓存目录里。
@@ -567,6 +582,54 @@ if (staleProblems.length === 0) {
 } else {
   failures.push({ name: "pch-stale-lock", problems: staleProblems });
   console.log("FAIL pch-stale-lock");
+}
+
+// 陈旧临时文件回收：构建被强杀会留下 18MB 的 <key>.tmp-<随机>.<pid>.tmp。
+// 这类文件既不占保留量、也不被 pch-concurrency 的「残留 .lock/.job」断言覆盖，
+// 会一直堆积；更糟的是它们骗过了 ALGOCOPY_PCH_KEEP 想守的磁盘预算。
+async function checkStaleTempCleanup() {
+  const problems = [];
+  const cacheDir = join(workDir, "_pch-temp-cleanup");
+  rmSync(cacheDir, { recursive: true, force: true });
+  mkdirSync(cacheDir, { recursive: true });
+  // 两种真实形态都要覆盖：clang 写的是「.tmp-<随机>.<pid>.tmp」，
+  // 而我们自己的构建用「.tmp.<pid>」。按字面找 ".tmp." 会漏掉前者。
+  const stale = [
+    "aabbccdd11223344.tmp-2a14c29f.11496.tmp",
+    "aabbccdd11223344.tmp.99999",
+  ];
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  for (const name of stale) {
+    const file = join(cacheDir, name);
+    writeFileSync(file, "stale");
+    utimesSync(file, old, old);
+  }
+  const probe = join(workDir, "_temp_probe.cpp");
+  writeFileSync(probe, "#include <stddef.h>\nint main() { return 0; }\n");
+  const env = { ...process.env, ALGOCOPY_PCH_DIR: cacheDir };
+  spawnSync(exe, [probe], { encoding: "utf8", env });
+  const hasPch = () => existsSync(cacheDir) && readdirSync(cacheDir).some((f) => f.endsWith(".pch"));
+  const built = await waitFor(hasPch, 60000);
+  if (!built) {
+    problems.push("stale temp: the baseline PCH never appeared, cannot test cleanup");
+    return problems;
+  }
+  const survived = readdirSync(cacheDir).filter((f) => f.includes(".tmp"));
+  if (survived.length > 0) {
+    problems.push("stale temp: pruneCache did not reclaim leftover temp files: " +
+                  survived.join(", "));
+  }
+  return problems;
+}
+
+const tempCleanupProblems = await checkStaleTempCleanup();
+totalChecks += 1;
+if (tempCleanupProblems.length === 0) {
+  passed += 1;
+  console.log("PASS pch-temp-cleanup");
+} else {
+  failures.push({ name: "pch-temp-cleanup", problems: tempCleanupProblems });
+  console.log("FAIL pch-temp-cleanup");
 }
 
 for (const failure of failures) {
