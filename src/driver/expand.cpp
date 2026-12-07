@@ -602,11 +602,16 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
   result.files.push_back(main_path);
   for (const std::string& file : stats.user_files)
     if (file != main_path) result.files.push_back(file);
-  if (pch.buildable) {
+  // 是否还要建缓存必须现查，不能用 planPch 的结论：那是在跑前端之前算的，
+  // 而一次冷启动前端要 1.6s，这段时间里别的进程很可能已经建好了同一份 PCH。
+  // 沿用旧结论会让每个进程依次抢锁、依次重建一遍。
+  if (pch.buildable && !algocopy::pchIsAvailable(pch)) {
     // 为下一次运行填充缓存；编译放在分离的子进程里做，
     // 这样本次调用不会多出等待时间。
     if (algocopy::writePchPrefix(pch)) {
-      if (!algocopy::spawnPchBuild(pch, cmd, argv0)) {
+      const algocopy::PchSpawnResult spawn = algocopy::spawnPchBuild(pch, cmd, argv0);
+      if (spawn == algocopy::PchSpawnResult::Failed) {
+        // 只有「真的启动不了」才回退到同步构建。
         algocopy::runPchBuild(pch.job_path);
       }
     }

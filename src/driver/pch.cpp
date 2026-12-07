@@ -1,6 +1,7 @@
 #include "driver/pch.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +11,18 @@
 #include <set>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+// windows.h 的 min/max 宏会破坏 LLVM 头里的 std::max 之类的写法，
+// 这里只用 OpenProcess 探测 PID，关掉这两个宏即可。
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <sys/types.h>
+#endif
 
 #include "vfs/filebytes.h"
 
@@ -23,6 +36,7 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/Process.h>
+#include <llvm/Support/raw_ostream.h>
 #include "vfs/utf8path.h"
 
 namespace algocopy {
@@ -250,21 +264,114 @@ bool fileExists(const std::string& path) {
   return !path.empty() && llvm::sys::fs::exists(path);
 }
 
-// 独占创建锁文件；已存在说明另一个进程正在构建同一个 key，
-// 这时不排队等待，直接跳过缓存构建（本次运行照常走无缓存路径）。
-bool acquireBuildLock(const std::string& path) {
-  if (path.empty()) return false;
-  std::error_code ec;
-  int fd = -1;
-  ec = llvm::sys::fs::openFileForWrite(path, fd, llvm::sys::fs::CD_CreateNew,
-                                       llvm::sys::fs::OF_None);
-  if (ec) return false;
-  llvm::sys::Process::SafelyCloseFileDescriptor(fd);
-  return true;
-}
-
 void removeFile(const std::string& path) {
   if (!path.empty()) llvm::sys::fs::remove(path);
+}
+
+// 抢锁的结果必须区分三种情况：拿到锁、锁被别的构建者占着、
+// 以及锁文件本身建不出来（目录不可写、磁盘满）。后两者对调用方的
+// 含义完全不同：前者说明有人正在干，后者说明这条缓存这轮根本没法建，
+// 混在一起会让「目录不可写」被误当成并发而对用户完全静默。
+enum class LockResult { Acquired, Busy, Unavailable };
+
+// 锁里写入 PID 与时间戳：构建子进程被强杀时锁会留下来，只有能认出
+// 持有者已经不在，才谈得上回收，否则这个 key 会永久停在「无法重建」。
+struct LockOwner {
+  unsigned long long pid = 0;
+  unsigned long long stamp = 0;
+};
+
+unsigned long long nowStamp() {
+  return static_cast<unsigned long long>(
+      std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count());
+}
+
+LockOwner readLockOwner(const std::string& path) {
+  LockOwner owner;
+  std::ifstream in(algocopy::pathOf(path), std::ios::binary);
+  if (!in) return owner;
+  in >> owner.pid >> owner.stamp;
+  return owner;
+}
+
+// 持有者进程还在吗。Windows 上没有「探测 PID 是否存在」的 portable 做法，
+// 用 OpenProcess 即可；拿不到句柄就当作已退出，交给时间戳兜底。
+bool processAlive(unsigned long long pid) {
+  if (pid == 0) return false;
+#ifdef _WIN32
+  HANDLE handle = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                                static_cast<DWORD>(pid));
+  if (handle == nullptr) return false;
+  DWORD code = 0;
+  const bool alive = ::GetExitCodeProcess(handle, &code) && code == STILL_ACTIVE;
+  ::CloseHandle(handle);
+  return alive;
+#else
+  return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+#endif
+}
+
+// 锁是否已经可以回收：持有者进程不在，或锁存在超过了保守的时限
+// （进程被杀后 PID 可能被复用，时间戳是第二道保险）。
+bool lockIsStale(const LockOwner& owner, const std::string& path) {
+  // 读不到持有者信息有两种可能：锁刚被建出来、内容还没落盘（此时绝不能
+  // 判成陈旧，否则并发进程会一起把别人的锁删掉），或者锁确实是空壳。
+  // 用文件年龄区分：刚建立的锁给它一段宽限，久置的空锁才回收。
+  if (owner.pid == 0) {
+    std::error_code ec;
+    const std::filesystem::path p = algocopy::pathOf(path);
+    const auto when = std::filesystem::last_write_time(p, ec);
+    if (ec) return true;  // 连时间都读不到，按坏锁处理，免得永久锁死
+    const auto age = std::filesystem::file_time_type::clock::now() - when;
+    return age > std::chrono::seconds(60);
+  }
+  constexpr unsigned long long kMaxAgeSeconds = 15 * 60;
+  const unsigned long long now = nowStamp();
+  if (owner.stamp != 0 && now > owner.stamp && now - owner.stamp > kMaxAgeSeconds) return true;
+  return !processAlive(owner.pid);
+}
+
+// openFile 的错误码是平台原生的：Windows 上「已存在」是 ERROR_FILE_EXISTS，
+// POSIX 上才是 errc::file_exists。两个都认，避免把并发误判成不可用。
+bool isFileExistsError(const std::error_code& ec) {
+  if (ec == std::errc::file_exists) return true;
+#ifdef _WIN32
+  return ec.value() == ERROR_FILE_EXISTS || ec.value() == ERROR_ALREADY_EXISTS;
+#else
+  return ec.value() == EEXIST;
+#endif
+}
+
+LockResult acquireBuildLock(const std::string& path) {
+  if (path.empty()) return LockResult::Unavailable;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    std::error_code ec;
+    int fd = -1;
+    ec = llvm::sys::fs::openFileForWrite(path, fd, llvm::sys::fs::CD_CreateNew,
+                                         llvm::sys::fs::OF_None);
+    if (!ec) {
+      // 独占创建成功后从这个 fd 退出，再用普通流写入内容：
+      // 让文件句柄的生命周期只归一处管，避免两条写入路径互相干扰。
+      llvm::sys::Process::SafelyCloseFileDescriptor(fd);
+      std::ofstream owner(algocopy::pathOf(path), std::ios::binary | std::ios::trunc);
+      owner << llvm::sys::Process::getProcessId() << ' ' << nowStamp() << '\n';
+      owner.flush();
+      return LockResult::Acquired;
+    }
+    // 只有「文件已存在」才算并发；其余错误（目录不可写、磁盘满）直接上报，
+    // 不能当成有人在构建。注意 llvm::sys::fs::openFile 返回的是平台原生错误码，
+    // Windows 上是 Win32 的 ERROR_FILE_EXISTS，而非 std::errc。
+    if (!isFileExistsError(ec)) return LockResult::Unavailable;
+    if (lockIsStale(readLockOwner(path), path)) {
+      // 陈旧锁：删掉后重试一次，把上一次被强杀的构建者留下的门闩打开。
+      removeFile(path);
+      continue;
+    }
+    return LockResult::Busy;
+  }
+  return LockResult::Busy;
 }
 
 // 缓存保留多少条记录。一条前缀对应一份 18MB 左右的 .pch，而不同语言标准、
@@ -396,19 +503,38 @@ std::vector<std::string> readEnteredFiles(const std::string& path) {
   return out;
 }
 
-bool spawnPchBuild(const PchPlan& plan, const std::vector<std::string>& cmd,
-                   const char* argv0) {
+PchSpawnResult spawnPchBuild(const PchPlan& plan, const std::vector<std::string>& cmd,
+                             const char* argv0) {
   // 先抢占锁再写任务文件：多个进程同时命中同一个 key 时，
   // 只有一个能成为构建者，其余直接放弃本轮缓存构建。
-  if (!acquireBuildLock(plan.lock_path)) return false;
+  switch (acquireBuildLock(plan.lock_path)) {
+    case LockResult::Busy:
+      // 别人正在建，这不是失败，更不该触发同步回退。
+      return PchSpawnResult::Skipped;
+    case LockResult::Unavailable:
+      return PchSpawnResult::Failed;
+    case LockResult::Acquired:
+      break;
+  }
+  // 抢到锁之后再复查一次缓存：从「父进程判断是否需要建」到「真的拿到锁」
+  // 之间隔着一段排队时间，这期间上一位构建者可能已经发布完 .pch 并放锁。
+  // 检查放在锁内，窗口就只剩「放锁 → 复核」这一瞬间，且复核是读文件，
+  // 比再建一遍 18MB 的 PCH 便宜得多。
+  if (pchIsAvailable(plan)) {
+    removeFile(plan.lock_path);
+    return PchSpawnResult::Skipped;
+  }
   {
     std::ofstream job(algocopy::pathOf(plan.job_path), std::ios::binary | std::ios::trunc);
     if (!job) {
       removeFile(plan.lock_path);
-      return false;
+      return PchSpawnResult::Failed;
     }
     job << "OUT\t" << plan.pch_path << '\n';
     job << "PREFIX\t" << plan.prefix_path << '\n';
+    // 锁由父进程抢下并以父进程 PID 记录；子进程据此判断这把锁是不是
+    // 「本次构建的锁」，不能拿自己的 PID 去比，否则永远不会相等。
+    job << "LOCKOWNER\t" << llvm::sys::Process::getProcessId() << '\n';
     for (const std::string& arg : cmd) job << "ARG\t" << arg << '\n';
   }
   const std::string self =
@@ -416,7 +542,7 @@ bool spawnPchBuild(const PchPlan& plan, const std::vector<std::string>& cmd,
   if (self.empty()) {
     removeFile(plan.job_path);
     removeFile(plan.lock_path);
-    return false;
+    return PchSpawnResult::Failed;
   }
   const std::string arg_build = "--pch-build";
 #ifdef _WIN32
@@ -439,14 +565,34 @@ bool spawnPchBuild(const PchPlan& plan, const std::vector<std::string>& cmd,
   if (failed) {
     removeFile(plan.job_path);
     removeFile(plan.lock_path);
-    return false;
+    return PchSpawnResult::Failed;
   }
-  return true;
+  return PchSpawnResult::Spawned;
 }
+
+// 构建子进程退出时释放锁的守卫：不管从哪条分支返回，只要锁仍是本次构建
+// 抢下的那一把，就把它删掉。缺了它，任何提前返回都会把该 key 永久锁死。
+class LockReleaseGuard {
+ public:
+  LockReleaseGuard(std::string path, unsigned long long owner)
+      : path_(std::move(path)), owner_(owner) {}
+  ~LockReleaseGuard() {
+    if (path_.empty() || owner_ == 0) return;
+    const LockOwner owner = readLockOwner(path_);
+    if (owner.pid == owner_) removeFile(path_);
+  }
+  LockReleaseGuard(const LockReleaseGuard&) = delete;
+  LockReleaseGuard& operator=(const LockReleaseGuard&) = delete;
+
+ private:
+  std::string path_;
+  unsigned long long owner_;
+};
 
 int runPchBuild(const std::string& job_path) {
   std::string out_path;
   std::string prefix_path;
+  unsigned long long lock_owner = 0;
   std::vector<std::string> args;
   {
     std::ifstream job(algocopy::pathOf(job_path), std::ios::binary);
@@ -458,11 +604,19 @@ int runPchBuild(const std::string& job_path) {
         out_path = line.substr(4);
       } else if (startsWith(line, "PREFIX\t")) {
         prefix_path = line.substr(7);
+      } else if (startsWith(line, "LOCKOWNER\t")) {
+        lock_owner = std::strtoull(line.c_str() + 10, nullptr, 10);
       } else if (startsWith(line, "ARG\t")) {
         args.push_back(line.substr(4));
       }
     }
   }
+  // 锁路径按 job 推导（<key>.job → <key>.lock），这样即使 out_path 读不到、
+  // 后面提前返回，守卫也能把它放掉。
+  std::string lock_path;
+  if (job_path.size() > 4 && job_path.compare(job_path.size() - 4, 4, ".job") == 0)
+    lock_path = job_path.substr(0, job_path.size() - 4) + ".lock";
+  LockReleaseGuard release(std::move(lock_path), lock_owner);
   if (out_path.empty() || prefix_path.empty() || !fileExists(prefix_path)) {
     removeFile(job_path);
     return 1;
@@ -527,16 +681,15 @@ int runPchBuild(const std::string& job_path) {
   }
   if (!ok) {
     removeFile(tmp);
-    // 写 .fail 之前先确认锁还在：锁被拿走说明另一个构建者已经接手同一个 key，
-    // 这时留下否决标记会和它刚发布的有效缓存打架。
-    const bool still_ours = fileExists(stem + ".lock");
-    if (still_ours) {
+    // 写 .fail 前确认锁仍归本次构建：锁被别的进程接管后，这条否决标记会
+    // 和它即将发布的有效缓存打架。锁里记的是抢锁方（父进程）的 PID。
+    const LockOwner owner = readLockOwner(stem + ".lock");
+    if (owner.pid == lock_owner) {
       std::ofstream marker(algocopy::pathOf(stem + ".fail"), std::ios::binary);
       marker << (quiet.log().empty() ? "no diagnostics" : quiet.log());
     }
   }
   if (!std::getenv("AC_PCH_DEBUG")) removeFile(job_path);
-  removeFile(stem + ".lock");
   return ok ? 0 : 1;
 }
 
@@ -545,6 +698,12 @@ void dropPch(const PchPlan& plan) {
   removeFile(plan.prefix_path);
   removeFile(plan.entered_path);
   removeFile(plan.job_path);
+}
+
+bool pchIsAvailable(const PchPlan& plan) {
+  // .fail 也算「已经定论」：这条前缀永远建不起来，不必也不能再试。
+  return fileExists(plan.pch_path) ||
+         fileExists(plan.pch_path.substr(0, plan.pch_path.size() - 4) + ".fail");
 }
 
 bool looksLikePchDamage(const std::string& message) {
