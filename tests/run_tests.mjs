@@ -459,6 +459,116 @@ if (retentionProblems.length === 0) {
   console.log("FAIL pch-retention");
 }
 
+// PCH 并发专项检查：同一份冷缓存被多个进程同时请求时，只允许发生一次构建。
+// 用子进程写出的 PCH 临时文件数来数构建次数——那是每次 clang 落盘 PCH 时
+// 必然产生的中间文件，比 AC_PCH_DEBUG 更可靠（后者被重定向进 NUL）。
+async function checkPchConcurrency(processCount = 8) {
+  const problems = [];
+  const cacheDir = join(workDir, "_pch-concurrency");
+  rmSync(cacheDir, { recursive: true, force: true });
+  mkdirSync(cacheDir, { recursive: true });
+  const main = join(casesDir, "t18", "main.cpp");
+  const env = { ...process.env, ALGOCOPY_PCH_DIR: cacheDir };
+  delete env.ALGOCOPY_PCH_KEEP;
+  const tmpSeen = new Set();
+  const children = [];
+  for (let i = 0; i < processCount; ++i) {
+    const out = join(workDir, "_concurrency_" + i + ".cpp");
+    children.push(spawn(exe, [main, "-o", out], { env, stdio: "ignore" }));
+  }
+  // 边跑边采样：临时文件可能在构建结束时就消失，只在最后统计会漏。
+  const deadline = Date.now() + 180000;
+  while (Date.now() < deadline) {
+    if (existsSync(cacheDir)) {
+      for (const name of readdirSync(cacheDir)) if (name.includes(".tmp")) tmpSeen.add(name);
+    }
+    if (children.every((child) => child.exitCode !== null)) break;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  // 不 kill：父进程正常退出后，它 spawn 的 PCH 子进程还会继续构建。
+  // 提前杀掉会把锁留在缓存目录里，那条断言就测不到真实行为。
+  if (!children.every((child) => child.exitCode !== null)) {
+    problems.push("PCH concurrency: some expansions did not finish within the timeout");
+    for (const child of children) child.kill();
+  }
+  // 等后台构建把 .pch 落盘、放锁。
+  const lockGone = () => {
+    const files = existsSync(cacheDir) ? readdirSync(cacheDir) : [];
+    return !files.some((f) => f.endsWith(".lock") || f.endsWith(".job"));
+  };
+  const settled = await waitFor(lockGone, 120000);
+  if (!settled) {
+    problems.push("PCH concurrency: the background build did not release its lock within the timeout");
+  }
+  if (existsSync(cacheDir)) {
+    for (const name of readdirSync(cacheDir)) if (name.includes(".tmp")) tmpSeen.add(name);
+  }
+  const builds = tmpSeen.size;
+  if (builds !== 1) {
+    problems.push("PCH concurrency: " + processCount + " processes triggered " + builds +
+                  " builds, expected exactly 1 (" + [...tmpSeen].join(", ") + ")");
+  }
+  const leftovers = existsSync(cacheDir)
+    ? readdirSync(cacheDir).filter((f) => f.endsWith(".lock") || f.endsWith(".job"))
+    : [];
+  if (leftovers.length > 0) {
+    problems.push("PCH concurrency: leftover lock/job files after the run: " + leftovers.join(", "));
+  }
+  return problems;
+}
+
+// 残留锁回收：构建进程被强杀会留下 .lock，若无人接管，该 key 的 PCH
+// 就再也建不起来，而且全程静默。这里真建一份缓存、把锁换成「持有者早已
+// 退出」的样子、并删掉 .pch，确认下一次运行能重新建出来。
+async function checkStaleLockRecovery() {
+  const problems = [];
+  const cacheDir = join(workDir, "_pch-stale-lock");
+  rmSync(cacheDir, { recursive: true, force: true });
+  mkdirSync(cacheDir, { recursive: true });
+  const probe = join(workDir, "_stale_probe.cpp");
+  // 探针只 include 一个编译器内置头，不依赖 libstdc++ 的搜索路径；
+  // 放在 workDir 下而不是系统临时目录，避免 -I 相对路径的解析差异。
+  writeFileSync(probe, "#include <stddef.h>\nint main() { return 0; }\n");
+  const env = { ...process.env, ALGOCOPY_PCH_DIR: cacheDir };
+  const hasPch = () => existsSync(cacheDir) && readdirSync(cacheDir).some((f) => f.endsWith(".pch"));
+  spawnSync(exe, [probe], { encoding: "utf8", env });
+  const first = await waitFor(hasPch, 60000);
+  if (!first) {
+    problems.push("stale lock: the baseline PCH never appeared, cannot test recovery");
+    return problems;
+  }
+  // 把缓存删掉，换成一把属于已退出进程的锁——这正是「构建者被强杀」的残留状态。
+  const stem = readdirSync(cacheDir).find((f) => f.endsWith(".pch")).replace(/\.pch$/, "");
+  for (const ext of [".pch", ".entered"]) rmSync(join(cacheDir, stem + ext), { force: true });
+  writeFileSync(join(cacheDir, stem + ".lock"), "999999 1\n");
+  spawnSync(exe, [probe], { encoding: "utf8", env });
+  const recovered = await waitFor(hasPch, 90000);
+  if (!recovered) {
+    problems.push("stale lock: a lock left by a dead process permanently disabled PCH for that key");
+  }
+  return problems;
+}
+
+const concurrencyProblems = await checkPchConcurrency();
+totalChecks += 1;
+if (concurrencyProblems.length === 0) {
+  passed += 1;
+  console.log("PASS pch-concurrency");
+} else {
+  failures.push({ name: "pch-concurrency", problems: concurrencyProblems });
+  console.log("FAIL pch-concurrency");
+}
+
+const staleProblems = await checkStaleLockRecovery();
+totalChecks += 1;
+if (staleProblems.length === 0) {
+  passed += 1;
+  console.log("PASS pch-stale-lock");
+} else {
+  failures.push({ name: "pch-stale-lock", problems: staleProblems });
+  console.log("FAIL pch-stale-lock");
+}
+
 for (const failure of failures) {
   console.log("");
   console.log("=== " + failure.name);

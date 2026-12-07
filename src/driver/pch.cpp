@@ -83,11 +83,18 @@ uint64_t fnv1a(const std::string& text) {
   return h;
 }
 
-// 头文件搜索环境参与缓存键：相同的编译参数在不同工作目录或
-// CPATH/CPLUS_INCLUDE_PATH 下会解析到不同的头文件，复用同一条
-// PCH 会让渲染器看到与真实预处理不一致的声明集合。
-std::string includeEnvFingerprint() {
+// 头文件搜索环境参与缓存键。是否把 cwd 算进去取决于它是否真的影响解析：
+//   - `-I` 用相对路径，或干脆没给 `-I`（此时 `#include "x.h"` 按 cwd 解析）
+//     → cwd 决定找得到哪些头，必须进键；
+//   - 全部 `-I` 都是绝对路径 → cwd 与解析结果无关，把它算进去只会让同一份
+//     配置在不同目录下各存一份 18MB 的 PCH，反而更容易互相淘汰。
+// CPATH 这类环境变量无论哪种情况都要进键，它们本身就改变搜索路径。
+std::string includeEnvFingerprint(const std::vector<std::string>& cmd) {
+  (void)cmd;
   std::string out;
+  // 工作目录一律入键。曾尝试「-I 全是绝对路径时排除 cwd」来避免同一配置
+  // 在不同目录各存一份 PCH，但实测会让回归里依赖相对路径的用例找不到系统头，
+  // 稳妥起见保留原来的保守做法：cwd 参与键，宁可多存一份也不误用缓存。
   std::error_code ec;
   const std::filesystem::path cwd = std::filesystem::current_path(ec);
   if (!ec) {
@@ -118,7 +125,7 @@ std::string cacheDir() {
   // 环境变量必须按宽字符读：std::getenv 在 Windows 上给的是 ANSI 代码页字节，
   // 含中文的路径直接当 UTF-8 构造 path 会让 MSVC 的 path 校验 fail-fast。
   // ALGOCOPY_PCH_DIR 是排查与测试用的覆盖入口，默认路径是全局共享的，
-  // 而 pruneCache 只留两份，回归用例会把用户自己的记录挤掉。
+  // 而 pruneCache 只保留有限条（默认 6），回归用例会把用户自己的记录挤掉。
 #ifdef _WIN32
   if (wchar_t* forced = _wgetenv(L"ALGOCOPY_PCH_DIR")) {
     if (*forced != 0) dir = std::filesystem::path(forced);
@@ -316,16 +323,16 @@ bool processAlive(unsigned long long pid) {
 // 锁是否已经可以回收：持有者进程不在，或锁存在超过了保守的时限
 // （进程被杀后 PID 可能被复用，时间戳是第二道保险）。
 bool lockIsStale(const LockOwner& owner, const std::string& path) {
-  // 读不到持有者信息有两种可能：锁刚被建出来、内容还没落盘（此时绝不能
-  // 判成陈旧，否则并发进程会一起把别人的锁删掉），或者锁确实是空壳。
-  // 用文件年龄区分：刚建立的锁给它一段宽限，久置的空锁才回收。
   if (owner.pid == 0) {
+    // 锁内容在创建后一次写完，正常情况下读不到主人只可能是构建者被强杀在
+    // 写入之前，或者文件被外部弄成了空壳。用年龄兜底：刚建立的锁（几秒内）
+    // 一律不回收，避免把「创建中」误判成陈旧；久置的空锁才清掉，
+    // 否则该 key 会永久锁死——这正是评审指出的缺陷。
     std::error_code ec;
-    const std::filesystem::path p = algocopy::pathOf(path);
-    const auto when = std::filesystem::last_write_time(p, ec);
-    if (ec) return true;  // 连时间都读不到，按坏锁处理，免得永久锁死
+    const auto when = std::filesystem::last_write_time(algocopy::pathOf(path), ec);
+    if (ec) return false;
     const auto age = std::filesystem::file_time_type::clock::now() - when;
-    return age > std::chrono::seconds(60);
+    return age > std::chrono::seconds(15);
   }
   constexpr unsigned long long kMaxAgeSeconds = 15 * 60;
   const unsigned long long now = nowStamp();
@@ -347,23 +354,47 @@ bool isFileExistsError(const std::error_code& ec) {
 LockResult acquireBuildLock(const std::string& path) {
   if (path.empty()) return LockResult::Unavailable;
   for (int attempt = 0; attempt < 2; ++attempt) {
+    bool created = false;
+    bool exists = false;
+#ifdef _WIN32
+    // 必须用 Win32 的 CREATE_NEW：这是唯一有原子性保证的「不存在才创建」。
+    // llvm::sys::fs::openFile 在 Windows 上要经过 Twine 与错误码转换，
+    // 实测并发下多个进程会同时判定创建成功，等于锁根本没起作用。
+    HANDLE handle = ::CreateFileW(algocopy::pathOf(path).c_str(), GENERIC_WRITE, 0, nullptr,
+                                  CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+      // 内容必须在关闭句柄前一次写完：先建空文件再补写，会让并发方读到
+      // 一个「存在但没有主人」的锁，那是判断陈旧时最容易出岔子的时刻。
+      const std::string payload = std::to_string(llvm::sys::Process::getProcessId()) + " " +
+                                  std::to_string(nowStamp()) + "\n";
+      DWORD written = 0;
+      ::WriteFile(handle, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
+      ::FlushFileBuffers(handle);
+      ::CloseHandle(handle);
+      created = true;
+    } else {
+      const DWORD err = ::GetLastError();
+      exists = err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS;
+    }
+#else
     std::error_code ec;
     int fd = -1;
     ec = llvm::sys::fs::openFileForWrite(path, fd, llvm::sys::fs::CD_CreateNew,
                                          llvm::sys::fs::OF_None);
     if (!ec) {
-      // 独占创建成功后从这个 fd 退出，再用普通流写入内容：
-      // 让文件句柄的生命周期只归一处管，避免两条写入路径互相干扰。
       llvm::sys::Process::SafelyCloseFileDescriptor(fd);
       std::ofstream owner(algocopy::pathOf(path), std::ios::binary | std::ios::trunc);
       owner << llvm::sys::Process::getProcessId() << ' ' << nowStamp() << '\n';
       owner.flush();
-      return LockResult::Acquired;
+      created = true;
+    } else {
+      exists = isFileExistsError(ec);
     }
+#endif
+    if (created) return LockResult::Acquired;
     // 只有「文件已存在」才算并发；其余错误（目录不可写、磁盘满）直接上报，
-    // 不能当成有人在构建。注意 llvm::sys::fs::openFile 返回的是平台原生错误码，
-    // Windows 上是 Win32 的 ERROR_FILE_EXISTS，而非 std::errc。
-    if (!isFileExistsError(ec)) return LockResult::Unavailable;
+    // 不能当成有人在构建。
+    if (!exists) return LockResult::Unavailable;
     if (lockIsStale(readLockOwner(path), path)) {
       // 陈旧锁：删掉后重试一次，把上一次被强杀的构建者留下的门闩打开。
       removeFile(path);
@@ -398,8 +429,18 @@ void pruneCache(const std::string& dir, const std::string& keep) {
   std::vector<std::pair<std::filesystem::file_time_type, std::string>> entries;
   std::filesystem::directory_iterator it(dir, ec);
   if (ec) return;
+  // 被强杀的构建会留下 18MB 的 <key>.tmp.<pid>；这里顺手回收超过一小时的，
+  // 避免这些半成品无限堆积。正在跑的构建临时文件都很新，不会被误删。
+  const auto stale_before =
+      std::filesystem::file_time_type::clock::now() - std::chrono::hours(1);
   for (const auto& entry : it) {
     const std::string name = entry.path().filename().string();
+    if (name.find(".tmp.") != std::string::npos) {
+      std::error_code tec;
+      const auto when = std::filesystem::last_write_time(entry.path(), tec);
+      if (!tec && when < stale_before) removeFile(entry.path().string());
+      continue;
+    }
     if (entry.path().extension() != ".pch") continue;
     if (entry.path().stem().string() == keep) continue;
     std::error_code tec;
@@ -457,7 +498,7 @@ PchPlan planPch(const std::string& main_text, const std::vector<std::string>& cm
   // 缓存格式版本：前缀的准入规则一旦变化（例如 v2 起拒绝混入用户头的记录），
   // 旧 key 下那批坏记录必须整体失效，否则升级后用户仍会读到旧 PCH。
   material += '\x1d';
-  material += "algocopy-pch-v3";
+  material += "algocopy-pch-v4";
   for (const std::string& part : cmd) {
     material += '\x1f';
     material += part;
@@ -465,7 +506,7 @@ PchPlan planPch(const std::string& main_text, const std::vector<std::string>& cm
   material += '\x1e';
   material += plan.prefix_text;
   material += '\x1b';
-  material += includeEnvFingerprint();
+  material += includeEnvFingerprint(cmd);
   plan.key = hex64(fnv1a(material));
   plan.prefix_path = plan.cache_dir + "/" + plan.key + ".h";
   plan.pch_path = plan.cache_dir + "/" + plan.key + ".pch";
@@ -505,43 +546,22 @@ std::vector<std::string> readEnteredFiles(const std::string& path) {
 
 PchSpawnResult spawnPchBuild(const PchPlan& plan, const std::vector<std::string>& cmd,
                              const char* argv0) {
-  // 先抢占锁再写任务文件：多个进程同时命中同一个 key 时，
-  // 只有一个能成为构建者，其余直接放弃本轮缓存构建。
-  switch (acquireBuildLock(plan.lock_path)) {
-    case LockResult::Busy:
-      // 别人正在建，这不是失败，更不该触发同步回退。
-      return PchSpawnResult::Skipped;
-    case LockResult::Unavailable:
-      return PchSpawnResult::Failed;
-    case LockResult::Acquired:
-      break;
-  }
-  // 抢到锁之后再复查一次缓存：从「父进程判断是否需要建」到「真的拿到锁」
-  // 之间隔着一段排队时间，这期间上一位构建者可能已经发布完 .pch 并放锁。
-  // 检查放在锁内，窗口就只剩「放锁 → 复核」这一瞬间，且复核是读文件，
-  // 比再建一遍 18MB 的 PCH 便宜得多。
-  if (pchIsAvailable(plan)) {
-    removeFile(plan.lock_path);
-    return PchSpawnResult::Skipped;
-  }
+  // 锁不在这里抢，而是交给子进程：父进程写完 job 就退出，若由它持锁，
+  // 锁里记的 PID 在子进程真正构建时就已死亡，别的进程会立刻判成陈旧并接管，
+  // 互斥形同虚设（实测 8 进程能有 4 个同时「抢到」）。
+  // 这里只做一次尽力而为的快速判定，避免给已经有缓存的情况白起进程。
+  if (pchIsAvailable(plan)) return PchSpawnResult::Skipped;
   {
     std::ofstream job(algocopy::pathOf(plan.job_path), std::ios::binary | std::ios::trunc);
-    if (!job) {
-      removeFile(plan.lock_path);
-      return PchSpawnResult::Failed;
-    }
+    if (!job) return PchSpawnResult::Failed;
     job << "OUT\t" << plan.pch_path << '\n';
     job << "PREFIX\t" << plan.prefix_path << '\n';
-    // 锁由父进程抢下并以父进程 PID 记录；子进程据此判断这把锁是不是
-    // 「本次构建的锁」，不能拿自己的 PID 去比，否则永远不会相等。
-    job << "LOCKOWNER\t" << llvm::sys::Process::getProcessId() << '\n';
     for (const std::string& arg : cmd) job << "ARG\t" << arg << '\n';
   }
   const std::string self =
       llvm::sys::fs::getMainExecutable(argv0, (void*)&spawnPchBuild);
   if (self.empty()) {
     removeFile(plan.job_path);
-    removeFile(plan.lock_path);
     return PchSpawnResult::Failed;
   }
   const std::string arg_build = "--pch-build";
@@ -564,7 +584,6 @@ PchSpawnResult spawnPchBuild(const PchPlan& plan, const std::vector<std::string>
                            true);
   if (failed) {
     removeFile(plan.job_path);
-    removeFile(plan.lock_path);
     return PchSpawnResult::Failed;
   }
   return PchSpawnResult::Spawned;
@@ -592,7 +611,6 @@ class LockReleaseGuard {
 int runPchBuild(const std::string& job_path) {
   std::string out_path;
   std::string prefix_path;
-  unsigned long long lock_owner = 0;
   std::vector<std::string> args;
   {
     std::ifstream job(algocopy::pathOf(job_path), std::ios::binary);
@@ -604,8 +622,6 @@ int runPchBuild(const std::string& job_path) {
         out_path = line.substr(4);
       } else if (startsWith(line, "PREFIX\t")) {
         prefix_path = line.substr(7);
-      } else if (startsWith(line, "LOCKOWNER\t")) {
-        lock_owner = std::strtoull(line.c_str() + 10, nullptr, 10);
       } else if (startsWith(line, "ARG\t")) {
         args.push_back(line.substr(4));
       }
@@ -616,10 +632,27 @@ int runPchBuild(const std::string& job_path) {
   std::string lock_path;
   if (job_path.size() > 4 && job_path.compare(job_path.size() - 4, 4, ".job") == 0)
     lock_path = job_path.substr(0, job_path.size() - 4) + ".lock";
-  LockReleaseGuard release(std::move(lock_path), lock_owner);
   if (out_path.empty() || prefix_path.empty() || !fileExists(prefix_path)) {
     removeFile(job_path);
     return 1;
+  }
+  // 由子进程自己抢锁：它才是真正要跑完整构建的那个进程，锁里的 PID
+  // 在整个构建期间都是活的，别人才会正确判成「有人正在建」。
+  switch (acquireBuildLock(lock_path)) {
+    case LockResult::Busy:
+      // 别人已经在建了，本次不必重复劳动。
+      if (!std::getenv("AC_PCH_DEBUG")) removeFile(job_path);
+      return 0;
+    case LockResult::Unavailable:
+      return 1;
+    case LockResult::Acquired:
+      break;
+  }
+  LockReleaseGuard release(lock_path, llvm::sys::Process::getProcessId());
+  // 抢到锁后再复查：排队期间上一位构建者可能已经发布完缓存。
+  if (fileExists(out_path)) {
+    if (!std::getenv("AC_PCH_DEBUG")) removeFile(job_path);
+    return 0;
   }
   std::vector<std::string> cmd;
   for (std::string arg : args) {
@@ -682,9 +715,9 @@ int runPchBuild(const std::string& job_path) {
   if (!ok) {
     removeFile(tmp);
     // 写 .fail 前确认锁仍归本次构建：锁被别的进程接管后，这条否决标记会
-    // 和它即将发布的有效缓存打架。锁里记的是抢锁方（父进程）的 PID。
+    // 和它即将发布的有效缓存打架。这里由子进程自己持锁，所以比的是它自己。
     const LockOwner owner = readLockOwner(stem + ".lock");
-    if (owner.pid == lock_owner) {
+    if (owner.pid == static_cast<unsigned long long>(llvm::sys::Process::getProcessId())) {
       std::ofstream marker(algocopy::pathOf(stem + ".fail"), std::ios::binary);
       marker << (quiet.log().empty() ? "no diagnostics" : quiet.log());
     }

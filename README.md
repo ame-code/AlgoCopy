@@ -175,7 +175,7 @@ bash scripts/install-extension.sh      # Windows 也可用 scripts\install-exten
 | `ALGOCOPY_EXE` | VS Code 插件使用的可执行文件路径（仅次于 `algocopy.executablePath` 设置） |
 | `ALGOCOPY_NO_PCH` | 非空则禁用预编译头缓存（排查解析类问题或测量冷启动时用） |
 | `ALGOCOPY_PCH_DIR` | 覆盖 PCH 缓存目录（回归测试用它隔离每个用例的缓存） |
-| `ALGOCOPY_PCH_KEEP` | PCH 缓存保留条数，默认 6，取值 1–64；每条约 18MB |
+| `ALGOCOPY_PCH_KEEP` | PCH 缓存保留条数，默认 6，取值 1–64（非整数或超出范围时按默认 6 处理）；每条约 18MB |
 | `LLVM_ROOT` | 构建时未传 `-DLLVM_ROOT` 时的默认 LLVM 目录 |
 
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
