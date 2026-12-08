@@ -9,20 +9,11 @@ import { join, resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const casesDir = join(root, "tests", "cases");
 const workDir = join(root, "tests", "out");
-const exe = join(root, "build", "algocopy.exe");
-// g++ 路径随开发环境迁移过（原先在 D:/mingw64）。这里按顺序探几个已知位置，
-// 都找不到就退回裸命令名，让 PATH 决定；显式设置 GXX 时永远以它为准。
+const exe = join(root, "build", process.platform === "win32" ? "algocopy.exe" : "algocopy");
+// g++ 路径：优先用显式设置的 GXX（CI 会传入 MSYS2 的绝对路径），否则交给 PATH。
+// 这里不再写死开发者本机目录，换机器时不需要改脚本。
 function findGxx() {
-  const candidates = [
-    process.env.GXX,
-    "D:/dev/dev-env/mingw64/cur/bin/g++.exe",
-    "D:/dev/dev-env/mingw64/16.2.0/bin/g++.exe",
-    "D:/mingw64/cur/bin/g++.exe",
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    if (!candidate.includes("/") && !candidate.includes("\\")) return candidate;
-    if (existsSync(candidate)) return candidate;
-  }
+  if (process.env.GXX) return process.env.GXX;
   return "g++";
 }
 const gxx = findGxx();
@@ -630,6 +621,39 @@ if (tempCleanupProblems.length === 0) {
 } else {
   failures.push({ name: "pch-temp-cleanup", problems: tempCleanupProblems });
   console.log("FAIL pch-temp-cleanup");
+}
+
+// --verify-isolated：不带任何 -I 再编译一次。正常（输出已内联所有用户头）时应通过，
+// 且确实调用了编译器；缺少编译器时必须明确失败而不是静默通过。
+async function checkVerifyIsolated() {
+  const problems = [];
+  const main = join(casesDir, "t14", "main.cpp");
+  const okOut = join(workDir, "_verify_isolated.cpp");
+  const ok = spawnSync(exe, [main, "-o", okOut, "--verify-isolated", "--verify-cmd", gxx],
+    { encoding: "utf8" });
+  if (ok.status !== 0) {
+    problems.push("--verify-isolated rejected a self-contained output:\n" + String(ok.stderr || ""));
+  } else if (!existsSync(okOut)) {
+    problems.push("--verify-isolated passed but wrote no output");
+  }
+  const noCc = spawnSync(exe, [main, "-o", join(workDir, "_verify_isolated2.cpp"),
+    "--verify-isolated", "--verify-cmd", "definitely-not-a-compiler-xyz"], { encoding: "utf8" });
+  if (noCc.status === 0) {
+    problems.push("--verify-isolated passed without a working compiler");
+  } else if (!String(noCc.stderr || "").includes("verify")) {
+    problems.push("missing verify diagnostic when the compiler is absent:\n" + String(noCc.stderr || ""));
+  }
+  return problems;
+}
+
+const verifyIsolatedProblems = await checkVerifyIsolated();
+totalChecks += 1;
+if (verifyIsolatedProblems.length === 0) {
+  passed += 1;
+  console.log("PASS verify-isolated");
+} else {
+  failures.push({ name: "verify-isolated", problems: verifyIsolatedProblems });
+  console.log("FAIL verify-isolated");
 }
 
 for (const failure of failures) {

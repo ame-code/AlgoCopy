@@ -15,7 +15,6 @@ struct PchPlan {
   std::string prefix_path;   // <key>.h   —— 子进程据此编译出 PCH 的源文件
   std::string pch_path;      // <key>.pch
   std::string job_path;      // <key>.job —— 交给分离子进程的任务文件
-  std::string lock_path;     // <key>.lock —— 同一 key 只允许一个构建者
   std::string entered_path;  // <key>.entered —— 前缀拉进来的头文件清单
   bool usable = false;       // <key>.pch 已存在且能加载
   bool buildable = false;    // 尚无记录，且没有过一次硬失败

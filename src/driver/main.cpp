@@ -21,6 +21,7 @@
 #include "driver/expand.h"
 #include "driver/options.h"
 #include "driver/pch.h"
+#include "util/text.h"
 #include "vfs/utf8path.h"
 
 #ifdef _WIN32
@@ -52,35 +53,10 @@ std::vector<std::string> utf8Arguments() {
 
 namespace {
 
-// JSON 字符串转义。这里只处理一行统计要用的最小集合，非 ASCII 字节原样输出。
-std::string jsonEscape(const std::string& text) {
-  std::string out;
-  out.reserve(text.size() + 8);
-  for (const char ch : text) {
-    const unsigned char byte = static_cast<unsigned char>(ch);
-    switch (ch) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
-      default:
-        if (byte < 0x20) {
-          char buffer[8];
-          std::snprintf(buffer, sizeof(buffer), "\\u%04x", byte);
-          out += buffer;
-        } else {
-          out += ch;
-        }
-    }
-  }
-  return out;
-}
-
 // --stats-json：把一次展开的统计压成一行 JSON 打到 stderr，方便插件或脚本解析。
 void printStatsJson(const algocopy::Options& opts, const algocopy::ExpandResult& result) {
   std::string line = "{\"file\":\"";
-  line += jsonEscape(opts.use_stdin ? std::string("<stdin>") : opts.main_file);
+  line += algocopy::jsonEscape(opts.use_stdin ? std::string("<stdin>") : opts.main_file);
   line += "\",\"included\":" + std::to_string(result.included_files);
   line += ",\"kept\":" + std::to_string(result.kept_decls);
   line += ",\"dropped\":" + std::to_string(result.dropped_decls);
@@ -88,7 +64,7 @@ void printStatsJson(const algocopy::Options& opts, const algocopy::ExpandResult&
   line += ",\"files\":[";
   for (size_t i = 0; i < result.files.size(); ++i) {
     if (i != 0) line += ",";
-    line += "\"" + jsonEscape(result.files[i]) + "\"";
+    line += "\"" + algocopy::jsonEscape(result.files[i]) + "\"";
   }
   line += "]}";
   std::fprintf(stderr, "%s\n", line.c_str());
@@ -123,9 +99,17 @@ int expandAndWrite(const algocopy::Options& opts, const char* argv0,
     for (const std::string& e : result.errors) std::fprintf(stderr, "%s\n", e.c_str());
     return 1;
   }
-  // --verify：展开结果再交给目标编译器检查一次。失败时不写输出文件，
-  // 免得用户拿着一份编译不过的代码去提交。
-  if (opts.verify) {
+  // --verify / --verify-isolated：展开结果再交给目标编译器检查一次。失败时不写
+  // 输出文件，免得用户拿着一份编译不过的代码去提交。隔离模式更严格——不带任何
+  // -I，能证明结果不依赖本地头文件（两个开关同时给出时以隔离模式为准）。
+  if (opts.verify_isolated) {
+    std::vector<std::string> verify_errors;
+    if (!algocopy::verifyExpandedCode(opts, result.code, &verify_errors, true)) {
+      for (const std::string& e : verify_errors) std::fprintf(stderr, "%s\n", e.c_str());
+      return 1;
+    }
+    if (opts.verbose) std::fprintf(stderr, "algocopy: isolated verify ok\n");
+  } else if (opts.verify) {
     std::vector<std::string> verify_errors;
     if (!algocopy::verifyExpandedCode(opts, result.code, &verify_errors)) {
       for (const std::string& e : verify_errors) std::fprintf(stderr, "%s\n", e.c_str());

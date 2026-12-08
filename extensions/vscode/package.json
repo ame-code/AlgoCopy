@@ -17,7 +17,8 @@
     "Other"
   ],
   "activationEvents": [
-    "onCommand:algocopy.expand"
+    "onCommand:algocopy.expand",
+    "onCommand:algocopy.expandToFile"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -25,6 +26,11 @@
       {
         "command": "algocopy.expand",
         "title": "展开当前文件并复制到剪贴板",
+        "category": "AlgoCopy"
+      },
+      {
+        "command": "algocopy.expandToFile",
+        "title": "展开当前文件并写入同目录 .algocopy.cpp",
         "category": "AlgoCopy"
       },
       {
@@ -53,11 +59,20 @@
           "command": "algocopy.expand",
           "when": "editorLangId == cpp",
           "group": "algocopy@1"
+        },
+        {
+          "command": "algocopy.expandToFile",
+          "when": "editorLangId == cpp",
+          "group": "algocopy@2"
         }
       ],
       "commandPalette": [
         {
           "command": "algocopy.expand",
+          "when": "editorLangId == cpp"
+        },
+        {
+          "command": "algocopy.expandToFile",
           "when": "editorLangId == cpp"
         }
       ]

@@ -62,6 +62,7 @@ VSIX 内嵌了 `bin/algocopy.exe` 与 `bin/clang-resource/`，装完重载窗口
 
 - 只处理磁盘上的 `.cpp`/`.c` 文件；未保存的修改会先保存（可在设置中关闭）。
 - 成功：内容进入剪贴板，状态栏显示 `AlgoCopy：已复制到剪贴板（N 行 / M 字符）`。
+- 另有命令 `AlgoCopy: 展开当前文件并写入同目录 .algocopy.cpp`（右键菜单/命令面板），把结果写到源文件旁的 `<名字>.algocopy.cpp` 并打开，便于直接提交或对拍。
 - 失败：**不会**把半成品写入剪贴板；弹出错误通知（前几行诊断），完整输出在 `AlgoCopy` 输出面板。
   诊断自带文件绝对路径与行号，例如 `D:/work/a.cpp:1:10: error: 'nope.h' file not found`。
 - 命令面板里还可直接执行 `AlgoCopy: 展开当前文件并复制` 与 `AlgoCopy: 显示输出`。

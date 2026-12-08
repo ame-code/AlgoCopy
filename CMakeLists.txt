@@ -95,11 +95,19 @@ if(MSVC)
   target_compile_options(algocopy PRIVATE /wd4100)
 else()
   target_compile_options(algocopy PRIVATE -fno-rtti -fno-exceptions -Wall -Wextra)
+  # Ubuntu 的 gcc 默认启用 --as-needed。CMake 会把 clang/LLVM 的接口依赖
+  # （含 libLLVMSupport.a）排到链接命令末尾，而 zlib/zstd 作为显式项排在它之前；
+  # 于是 libz.so/libzstd.so 在「此刻还没有 undefined 符号」时被丢弃，最终
+  # libLLVMSupport.a 里的 compressBound/ZSTD_*/crc32 全部 undefined。
+  # 关闭 --as-needed 后这些 .so 会被保留，其符号即可解析后面 archive 的引用。
+  # 该选项只有 GNU ld/lld 支持；Apple 的 ld64 不接受，所以在 macOS（APPLE）跳过，
+  # 避免把「未实测」变成「必然链接失败」。
+  if(UNIX AND NOT APPLE)
+    target_link_options(algocopy PRIVATE -Wl,--no-as-needed)
+  endif()
 endif()
 
 target_link_libraries(algocopy PRIVATE
-  "${ZLIB_LIB}"
-  "${ZSTD_LIB}"
   ${LLVM_SYSTEM_LIBS}
   clangTooling
   clangFrontend
@@ -113,6 +121,12 @@ target_link_libraries(algocopy PRIVATE
   clangAST
   clangLex
   clangBasic
+  # zlib/zstd 必须排在引用它们的 LLVM 静态库之后：ld 是顺序解析，放在前面时
+  # libLLVMSupport.a 里对 compressBound/ZSTD_*/crc32 的引用尚未出现，这些 .so
+  # 会被 --as-needed 丢弃，最终报一堆 undefined reference。Windows 的 MSVC 链接器
+  # 多趟解析，顺序不敏感，移到末尾同样安全。
+  "${ZLIB_LIB}"
+  "${ZSTD_LIB}"
 )
 target_include_directories(algocopy PRIVATE "${ZSTD_INCLUDE}")
 
@@ -124,3 +138,20 @@ if(CLANG_RESOURCE_DIR)
             "$<TARGET_FILE_DIR:algocopy>/clang-resource/include"
     COMMENT "Copying clang builtin headers")
 endif()
+
+# ---------------------------------------------------------------------------
+# Pure-text unit tests. These deliberately do NOT link LLVM/Clang: src/util/text.cpp
+# only uses the standard library, so the reminder/escaping logic can be tested with
+# a plain compiler on any platform (the only Clang-independent test target here).
+# ---------------------------------------------------------------------------
+enable_testing()
+add_executable(algocopy_text_tests
+  tests/unit/text_test.cpp
+  src/util/text.cpp)
+target_include_directories(algocopy_text_tests PRIVATE src)
+if(MSVC)
+  target_compile_options(algocopy_text_tests PRIVATE /EHsc /W4 /utf-8 /Zc:preprocessor)
+else()
+  target_compile_options(algocopy_text_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME text_unit COMMAND algocopy_text_tests)

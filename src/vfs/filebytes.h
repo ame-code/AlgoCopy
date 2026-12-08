@@ -1,21 +1,8 @@
 #pragma once
 #include <map>
 #include <string>
-#include <vector>
 
 namespace algocopy {
-
-// 预处理期间碰到过的每个文件的字节副本，按内容索引入表。
-// 其中的路径是规范化后的绝对路径，使用正斜杠。
-struct FileBytes {
-  std::vector<std::string> paths;
-  std::vector<std::string> bytes;
-
-  int add(const std::string& path, const std::string& content);
-  int find(const std::string& path) const;
-  const std::string& operator[](int i) const { return bytes[i]; }
-  size_t size() const { return paths.size(); }
-};
 
 // 进程级的文件内容缓存，按规范化路径寻址。
 // 未登记过的文件在首次使用时从磁盘读取。
@@ -29,8 +16,8 @@ class FileStore {
   void clear();
   // 文件读不出来时返回 nullptr。
   const std::string* get(const std::string& path);
-  // 路径不可读时返回 nullptr。
-  static const std::string* readDisk(const std::string& path);
+  // 把文件内容读进 out；读不出来返回 false。
+  static bool readDisk(const std::string& path, std::string& out);
 
  private:
   std::map<std::string, std::string> map_;

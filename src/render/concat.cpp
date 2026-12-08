@@ -63,11 +63,10 @@ class Concat {
  private:
   std::string expand(unsigned fid, const std::string& path, int depth) {
     if (depth > 64) return std::string();
+    // FileStore::get 未命中时内部已会 readDisk 并缓存，只有读盘失败才返回 nullptr；
+    // 这里再 readDisk 一次也必然同样失败，故不再重复尝试。
     const std::string* text = nullptr;
-    if (!path.empty()) {
-      text = FileStore::instance().get(path);
-      if (text == nullptr) text = FileStore::readDisk(path);
-    }
+    if (!path.empty()) text = FileStore::instance().get(path);
     if (text == nullptr) return std::string();
     const auto it = by_fid_.find(fid);
     const std::vector<const IncludeRecord*>* list = it == by_fid_.end() ? nullptr : &it->second;

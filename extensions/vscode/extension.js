@@ -1,6 +1,7 @@
 'use strict';
 const vscode = require('vscode');
 const path = require('node:path');
+const fs = require('node:fs');
 const lib = require('./lib/expand.js');
 
 let output;
@@ -31,7 +32,7 @@ function describeFailure(result, file) {
   return picked.join('\n');
 }
 
-async function expand() {
+async function runExpandFlow(mode) {
   const editor = vscode.window.activeTextEditor;
   if (!editor) {
     vscode.window.showWarningMessage('AlgoCopy：请先打开一个 C++ 文件。');
@@ -97,6 +98,22 @@ async function expand() {
       vscode.window.showErrorMessage('AlgoCopy：展开结果为空，未复制。');
       return;
     }
+    if (mode === 'file') {
+      const target = path.join(path.dirname(file),
+        path.basename(file, path.extname(file)) + '.algocopy.cpp');
+      try {
+        fs.writeFileSync(target, result.stdout, 'utf8');
+      } catch (err) {
+        vscode.window.showErrorMessage('AlgoCopy：写入文件失败（' + (err && err.message) + '）');
+        return;
+      }
+      const { lines, chars } = lib.stats(result.stdout);
+      const doc = await vscode.workspace.openTextDocument(target);
+      await vscode.window.showTextDocument(doc);
+      vscode.window.setStatusBarMessage('AlgoCopy：已写入 ' + target + '（' + lines + ' 行 / ' + chars + ' 字符）', 5000);
+      vscode.window.showInformationMessage('AlgoCopy：已写入 ' + target);
+      return;
+    }
     await vscode.env.clipboard.writeText(result.stdout);
     const { lines, chars } = lib.stats(result.stdout);
     if (cfg.get('showStats', true)) {
@@ -115,11 +132,20 @@ async function expand() {
   }
 }
 
+async function expand() {
+  return runExpandFlow('clipboard');
+}
+
+async function expandToFile() {
+  return runExpandFlow('file');
+}
+
 function activate(context) {
   extensionPath = context.extensionPath;
   output = vscode.window.createOutputChannel('AlgoCopy');
   context.subscriptions.push(output);
   context.subscriptions.push(vscode.commands.registerCommand('algocopy.expand', expand));
+  context.subscriptions.push(vscode.commands.registerCommand('algocopy.expandToFile', expandToFile));
   context.subscriptions.push(vscode.commands.registerCommand('algocopy.showOutput', () => output.show(true)));
 }
 

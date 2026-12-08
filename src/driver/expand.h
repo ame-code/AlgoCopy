@@ -35,7 +35,9 @@ std::vector<std::string> userCompileArgs(const Options& opts);
 
 // --verify 的实现：把展开结果写进临时文件，交给目标编译器做一次 -fsyntax-only。
 // 失败时把编译器的诊断放进 errors（每条已带 algocopy: verify 前缀），返回 false。
+// isolated 为真时不带任何 -I/-D/-U，只保留 -std 与默认 ONLINE_JUDGE——用于模拟
+// OJ 环境、证明展开结果不依赖本地头文件（残留 #include "用户头" 会因此失败）。
 bool verifyExpandedCode(const Options& opts, const std::string& code,
-                        std::vector<std::string>* errors);
+                        std::vector<std::string>* errors, bool isolated = false);
 
 }  // namespace algocopy

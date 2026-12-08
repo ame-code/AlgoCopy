@@ -78,6 +78,11 @@ jobs:
         shell: pwsh
         run: ./build/algocopy.exe --version
 
+      # 纯文本单测不依赖 LLVM/Clang，直接把边界逻辑（转义、换行归一）跑一遍。
+      - name: Unit tests (pure text)
+        shell: pwsh
+        run: ./build/algocopy_text_tests.exe
+
       # 回归的三阶段验证需要一台目标编译器。用 MSYS2 的 UCRT64 GCC：
       # 版本够新，c++23/c++26 用例（std::format、std::print 之类）才能编译。
       # 安装位置不写死，统一走 action 的 msys2-location 输出。
@@ -115,6 +120,10 @@ jobs:
         shell: pwsh
         run: node extensions/vscode/test/smoke.cjs
 
+      - name: Extension activation
+        shell: pwsh
+        run: node extensions/vscode/test/activation.cjs
+
       - name: Upload test output on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -122,3 +131,83 @@ jobs:
           name: tests-out
           path: tests/out
           if-no-files-found: ignore
+
+  # 完整 Linux 构建：用官方 LLVM 23.1.5 Linux 预编译包 + 系统 zlib/zstd，
+  # 按与 Windows 相同的方式 configure/build，并用系统 g++ 跑三阶段回归。
+  # third_party/ 下的 .lib 仅 Windows 需要；Linux 用系统库经 -DZLIB_LIB/-DZSTD_LIB 覆盖。
+  linux:
+    name: build and test (ubuntu)
+    runs-on: ubuntu-latest
+    env:
+      LLVM_VERSION: 23.1.5
+      LLVM_ASSET: LLVM-23.1.5-Linux-X64.tar.xz
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build zlib1g-dev libzstd-dev curl xz-utils
+
+      - name: Cache LLVM
+        id: llvm-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/llvm
+          key: llvm-${{ env.LLVM_VERSION }}-linux-x64
+
+      - name: Download LLVM
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        run: |
+          url="https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/${LLVM_ASSET}"
+          echo "downloading $url"
+          curl -fL --retry 3 -o "${{ runner.temp }}/llvm.tar.xz" "$url"
+          mkdir -p "${{ runner.temp }}/llvm"
+          tar -xf "${{ runner.temp }}/llvm.tar.xz" -C "${{ runner.temp }}/llvm" --strip-components=1
+          rm -f "${{ runner.temp }}/llvm.tar.xz"
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DLLVM_ROOT="${{ runner.temp }}/llvm" \
+            -DZLIB_LIB=/usr/lib/x86_64-linux-gnu/libz.so \
+            -DZSTD_LIB=/usr/lib/x86_64-linux-gnu/libzstd.so \
+            -DZSTD_INCLUDE=/usr/include
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Version
+        run: ./build/algocopy --version
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Regression
+        run: node tests/run_tests.mjs
+
+      - name: Upload test output on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-out-linux
+          path: tests/out
+          if-no-files-found: ignore
+
+  # 纯文本工具不依赖 LLVM/Clang，用系统 g++ 直接编译并跑单测。
+  # 作为不搭建完整 LLVM 环境的快速守卫；完整 Linux 构建见上面的 linux job。
+  linux-unit:
+    name: pure-text unit tests (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run pure-text unit tests
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Isrc \
+            tests/unit/text_test.cpp src/util/text.cpp -o /tmp/algocopy_text_tests
+          /tmp/algocopy_text_tests
