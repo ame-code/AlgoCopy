@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const casesDir = join(root, "tests", "cases");
 const workDir = join(root, "tests", "out");
-const exe = join(root, "build", "algocopy.exe");
+const exe = join(root, "build", process.platform === "win32" ? "algocopy.exe" : "algocopy");
 // g++ 路径：优先用显式设置的 GXX（CI 会传入 MSYS2 的绝对路径），否则交给 PATH。
 // 这里不再写死开发者本机目录，换机器时不需要改脚本。
 function findGxx() {

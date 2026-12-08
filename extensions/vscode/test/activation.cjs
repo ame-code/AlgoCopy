@@ -9,8 +9,8 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..', '..', '..');
 const extDir = path.resolve(__dirname, '..');
-const exe = path.join(root, 'build', 'algocopy.exe');
-assert.ok(fs.existsSync(exe), 'build/algocopy.exe is missing; build the CLI first');
+const exe = path.join(root, 'build', process.platform === 'win32' ? 'algocopy.exe' : 'algocopy');
+assert.ok(fs.existsSync(exe), 'build/algocopy is missing; build the CLI first');
 
 // 把 t14 用例复制到临时目录，避免写文件模式污染仓库、也让路径完全可控。
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'algocopy-act-'));
