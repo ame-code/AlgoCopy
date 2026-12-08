@@ -131,7 +131,7 @@ scripts\build.bat                     :: 先构建
 pwsh -File scripts\package.ps1        :: 产出 dist\algocopy-0.1.0-win64.zip
 ```
 
-压缩包内容：`algocopy.exe`、`clang-resource/`（clang 内置头，缺失会导致 `float.h` 找不到）、`vscode-algocopy-0.1.0.vsix`（插件安装包，内嵌 CLI）、`README.md`、`FEATURES.md`、`docs/`。
+压缩包内容：`algocopy.exe`、`clang-resource/`（clang 内置头，缺失会导致 `float.h` 找不到）、`vscode-algocopy-0.1.0.vsix`（插件安装包，内嵌 CLI）、`README.md`、`FEATURES.md`、`docs/`，以及许可证与归属材料 `LICENSE`、`THIRD-PARTY-NOTICES.txt` 和 `third_party/licenses/`（LLVM/Clang、zlib、zstd 的许可证正文）。VSIX 内的 `extension/` 目录下也带有同样的许可证材料。
 
 插件单独打包成 VSIX（内嵌 `algocopy.exe` 与 `clang-resource/`，装完即用）：
 
