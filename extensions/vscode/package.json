@@ -28,6 +28,11 @@
         "category": "AlgoCopy"
       },
       {
+        "command": "algocopy.expandToFile",
+        "title": "展开当前文件并写入同目录 .algocopy.cpp",
+        "category": "AlgoCopy"
+      },
+      {
         "command": "algocopy.showOutput",
         "title": "显示 AlgoCopy 输出",
         "category": "AlgoCopy"
@@ -53,11 +58,20 @@
           "command": "algocopy.expand",
           "when": "editorLangId == cpp",
           "group": "algocopy@1"
+        },
+        {
+          "command": "algocopy.expandToFile",
+          "when": "editorLangId == cpp",
+          "group": "algocopy@2"
         }
       ],
       "commandPalette": [
         {
           "command": "algocopy.expand",
+          "when": "editorLangId == cpp"
+        },
+        {
+          "command": "algocopy.expandToFile",
           "when": "editorLangId == cpp"
         }
       ]

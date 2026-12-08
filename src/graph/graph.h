@@ -42,15 +42,10 @@ class GraphVisitor : public clang::RecursiveASTVisitor<GraphVisitor> {
   bool isSystem(const clang::Decl* d) const;
   bool isSystemLoc(clang::SourceLocation loc) const;
 
-  // 当前正在遍历其函数体/初始化式的那个声明。
-  const clang::Decl* currentOwner() const { return owner_; }
-  void setOwner(const clang::Decl* d) { owner_ = d; }
-
   llvm::DenseMap<const clang::Decl*, EdgeSet>& edges() { return edges_; }
 
  private:
   void addEdge(const clang::Decl* from, const clang::Decl* to);
-  void addTypeEdges(clang::QualType type);
   void traverseDeclaredType(clang::Decl* d);
   const clang::Decl* outerDecl(const clang::Decl* d) const;
 

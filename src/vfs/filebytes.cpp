@@ -7,22 +7,6 @@
 
 namespace algocopy {
 
-int FileBytes::add(const std::string& path, const std::string& content) {
-  for (size_t i = 0; i < paths.size(); ++i) {
-    if (paths[i] == path) return static_cast<int>(i);
-  }
-  paths.push_back(path);
-  bytes.push_back(content);
-  return static_cast<int>(paths.size() - 1);
-}
-
-int FileBytes::find(const std::string& path) const {
-  for (size_t i = 0; i < paths.size(); ++i) {
-    if (paths[i] == path) return static_cast<int>(i);
-  }
-  return -1;
-}
-
 FileStore& FileStore::instance() {
   static FileStore store;
   return store;
@@ -34,22 +18,21 @@ void FileStore::put(const std::string& path, std::string content) {
 
 void FileStore::clear() { map_.clear(); }
 
-const std::string* FileStore::readDisk(const std::string& path) {
+bool FileStore::readDisk(const std::string& path, std::string& out) {
   std::ifstream in(algocopy::pathOf(path), std::ios::binary);
-  if (!in.good()) return nullptr;
+  if (!in.good()) return false;
   std::ostringstream ss;
   ss << in.rdbuf();
-  static std::string buf;
-  buf = ss.str();
-  return &buf;
+  out = ss.str();
+  return true;
 }
 
 const std::string* FileStore::get(const std::string& path) {
   const auto it = map_.find(path);
   if (it != map_.end()) return &it->second;
-  const std::string* disk = readDisk(path);
-  if (!disk) return nullptr;
-  auto ins = map_.emplace(path, *disk);
+  std::string disk;
+  if (!readDisk(path, disk)) return nullptr;
+  auto ins = map_.emplace(path, std::move(disk));
   return &ins.first->second;
 }
 

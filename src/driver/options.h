@@ -24,6 +24,9 @@ struct Options {
   bool verify = false;
   // --verify 用的编译器命令，空则取 ALGOCOPY_VERIFY_CMD，再退到 g++。
   std::string verify_command;
+  // --verify-isolated：不带任何 -I 再编译一次，模拟 OJ 环境以证明输出自包含。
+  // 比 --verify 更严格，二者同时给出时以它为准。
+  bool verify_isolated = false;
   bool use_stdin = false;
   // --stdin 输入对外报告的路径，引号形式的 include 会相对它解析。
   std::string stdin_name;

@@ -124,3 +124,20 @@ if(CLANG_RESOURCE_DIR)
             "$<TARGET_FILE_DIR:algocopy>/clang-resource/include"
     COMMENT "Copying clang builtin headers")
 endif()
+
+# ---------------------------------------------------------------------------
+# Pure-text unit tests. These deliberately do NOT link LLVM/Clang: src/util/text.cpp
+# only uses the standard library, so the reminder/escaping logic can be tested with
+# a plain compiler on any platform (the only Clang-independent test target here).
+# ---------------------------------------------------------------------------
+enable_testing()
+add_executable(algocopy_text_tests
+  tests/unit/text_test.cpp
+  src/util/text.cpp)
+target_include_directories(algocopy_text_tests PRIVATE src)
+if(MSVC)
+  target_compile_options(algocopy_text_tests PRIVATE /EHsc /W4 /utf-8 /Zc:preprocessor)
+else()
+  target_compile_options(algocopy_text_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME text_unit COMMAND algocopy_text_tests)

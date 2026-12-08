@@ -78,6 +78,11 @@ jobs:
         shell: pwsh
         run: ./build/algocopy.exe --version
 
+      # 纯文本单测不依赖 LLVM/Clang，直接把边界逻辑（转义、换行归一）跑一遍。
+      - name: Unit tests (pure text)
+        shell: pwsh
+        run: ./build/algocopy_text_tests.exe
+
       # 回归的三阶段验证需要一台目标编译器。用 MSYS2 的 UCRT64 GCC：
       # 版本够新，c++23/c++26 用例（std::format、std::print 之类）才能编译。
       # 安装位置不写死，统一走 action 的 msys2-location 输出。
@@ -115,6 +120,10 @@ jobs:
         shell: pwsh
         run: node extensions/vscode/test/smoke.cjs
 
+      - name: Extension activation
+        shell: pwsh
+        run: node extensions/vscode/test/activation.cjs
+
       - name: Upload test output on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -122,3 +131,17 @@ jobs:
           name: tests-out
           path: tests/out
           if-no-files-found: ignore
+
+  # 纯文本工具不依赖 LLVM/Clang，用系统 g++ 直接在 Linux 上编译并跑单测。
+  # 这能在不搭建完整 LLVM 环境的前提下，给「跨平台至少纯函数可移植」一条回归；
+  # 完整的 Linux 链接构建仍受限于 third_party 静态库，暂未纳入 CI。
+  linux-unit:
+    name: pure-text unit tests (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run pure-text unit tests
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Isrc \
+            tests/unit/text_test.cpp src/util/text.cpp -o /tmp/algocopy_text_tests
+          /tmp/algocopy_text_tests

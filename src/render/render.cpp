@@ -9,6 +9,7 @@
 
 #include "analysis/family.h"
 #include "preproc/guards.h"
+#include "util/text.h"
 #include "vfs/filebytes.h"
 
 #include <algorithm>
@@ -42,24 +43,7 @@ struct Piece {
 };
 
 
-// 输出始终以 LF 结尾：片段保留其来源文件所用的换行符，否则 Windows CRT 会把
-// CRLF 文件里的每个 LF 又变成 CRLF（每行后面多出一个空行）。
-// 调用方可以以二进制模式写出结果。
-std::string normalizeEol(std::string text) {
-  std::string out;
-  out.reserve(text.size());
-  for (size_t i = 0; i < text.size(); ++i) {
-    const char ch = text[i];
-    if (ch == 0x0D) {
-      if (i + 1 < text.size() && text[i + 1] == 0x0A) ++i;
-      out.push_back(kLF);
-    } else {
-      out.push_back(ch);
-    }
-  }
-  return out;
-}
-
+// 输出始终以 LF 结尾由 algocopy::normalizeEol 负责（见 util/text.h）。
 bool isBlank(char c) { return c == kSpace || c == kTab || c == kLF || c == 0x0D; }
 
 // 跳过空白与注释，返回下一个有效字符的偏移；到达末尾时返回 buf.size()。
@@ -847,7 +831,8 @@ std::string Renderer::run() {
 
 std::string renderTranslationUnit(const RenderInput& in) {
   Renderer renderer(in);
-  return normalizeEol(renderer.run());
+  // run() 已经做过一次换行归一化，这里不再重复扫全文。
+  return renderer.run();
 }
 
 }  // namespace algocopy

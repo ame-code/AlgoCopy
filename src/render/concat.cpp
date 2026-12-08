@@ -63,10 +63,11 @@ class Concat {
  private:
   std::string expand(unsigned fid, const std::string& path, int depth) {
     if (depth > 64) return std::string();
+    std::string local_text;
     const std::string* text = nullptr;
     if (!path.empty()) {
       text = FileStore::instance().get(path);
-      if (text == nullptr) text = FileStore::readDisk(path);
+      if (text == nullptr && FileStore::readDisk(path, local_text)) text = &local_text;
     }
     if (text == nullptr) return std::string();
     const auto it = by_fid_.find(fid);

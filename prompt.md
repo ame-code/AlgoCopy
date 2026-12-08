@@ -33,7 +33,7 @@
 
 ## 4. CLI 与插件
 
-CLI 支持：`-I/--include`、`-D/--define`、`-U/--undef`、`-o/--output`、`--std=c++17|c++20|c++23|c++26`（也接受 `gnu++` 写法）、`--target=<triple>`、`--verify` / `--verify-cmd`、`--stats-json`、`--line-directives`、`--watch`（需配合 `-o`）、`--keep-conditions`、`--no-default-defines`、`--stdin` / `--stdin-name`、`-v/--verbose`、`--version`、`-h/--help`。文件与 `stdin` 输入，`stdout` 或 `-o` 输出；失败以非零退出码退出并把含路径与行号的诊断写到 stderr。
+CLI 支持：`-I/--include`、`-D/--define`、`-U/--undef`、`-o/--output`、`--std=c++17|c++20|c++23|c++26`（也接受 `gnu++` 写法）、`--target=<triple>`、`--verify` / `--verify-cmd`、`--verify-isolated`、`--stats-json`、`--line-directives`、`--watch`（需配合 `-o`）、`--keep-conditions`、`--no-default-defines`、`--stdin` / `--stdin-name`、`-v/--verbose`、`--version`、`-h/--help`。长选项同时接受 `--name=value` 与 `--name value`。文件与 `stdin` 输入，`stdout` 或 `-o` 输出；失败以非零退出码退出并把含路径与行号的诊断写到 stderr。
 
 插件：`Ctrl+Shift+C` 展开当前编辑器文件并复制到剪贴板，命令面板与右键菜单提供同一入口；读取 `algocopy.includePaths`、`defines`、`undefines`、`std`、`target`、`keepConditions`、`verify`、`executablePath`。成功提示行数与字符数，失败在通知与 AlgoCopy 输出面板给出实际 CLI 参数和完整诊断，不粘贴不完整代码。
 
