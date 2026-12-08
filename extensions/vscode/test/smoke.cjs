@@ -83,11 +83,31 @@ const options = { executable: exe, std: 'c++17', includePaths: [caseDir], define
   const { lines, chars } = lib.stats(first.stdout);
   assert.ok(lines > 3 && chars > 30, JSON.stringify({ lines, chars }));
 
-  // Include paths may reference environment variables; the CLI expands them.
-  process.env.ALGOCOPY_SMOKE_INC = caseDir;
-  const viaEnv = await lib.runExpand(file, { ...options, includePaths: ['$' + '{ALGOCOPY_SMOKE_INC}'] });
+  // --- Issue 4: includePaths 中的环境变量不能被补上工作区前缀。
+  // 走真实调用链 resolveIncludePaths -> runExpand，用带空格的绝对环境目录，
+  // 且头文件只通过 -I 才能找到（角括号包含），这样旧实现的工作区污染会真的失败。
+  const envIncDir = fs.mkdtempSync(path.join(os.tmpdir(), 'algocopy inc '));
+  const envWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'algocopy work '));
+  fs.writeFileSync(path.join(envIncDir, 'dep.hpp'), '#pragma once\ninline int dep_val() { return 7; }\n');
+  const envMain = path.join(envWorkDir, 'main.cpp');
+  fs.writeFileSync(envMain, '#include <dep.hpp>\nint main() { return dep_val() != 7; }\n');
+  process.env.ALGOCOPY_SMOKE_INC = envIncDir;
+  const wsRoot = path.join(os.tmpdir(), 'algocopy-ws');
+  const incVars = { workspaceFolder: wsRoot, fileDirname: envWorkDir, file: envMain };
+  // 三种环境变量写法都应展开成原始绝对目录，不再被工作区前缀污染。
+  for (const form of ['${ALGOCOPY_SMOKE_INC}', '$ALGOCOPY_SMOKE_INC', '%ALGOCOPY_SMOKE_INC%']) {
+    assert.deepStrictEqual(lib.resolveIncludePaths([form], wsRoot, incVars, process.env),
+      [path.normalize(envIncDir)], 'env form not resolved: ' + form);
+  }
+  // 普通相对路径仍按工作区补前缀；VS Code 占位符保持原有行为。
+  assert.deepStrictEqual(lib.resolveIncludePaths(['inc', '${fileDirname}/inc'], wsRoot, incVars, process.env),
+    [path.join(wsRoot, 'inc'), path.normalize(path.join(envWorkDir, 'inc'))]);
+  const envResolved = lib.resolveIncludePaths(['${ALGOCOPY_SMOKE_INC}'], wsRoot, incVars, process.env);
+  const viaEnv = await lib.runExpand(envMain, { executable: exe, std: 'c++17', includePaths: envResolved, cwd: envWorkDir });
   assert.strictEqual(viaEnv.code, 0, viaEnv.stderr);
-  assert.strictEqual(viaEnv.stdout, first.stdout, 'env-based include path changed the result');
+  assert.ok(viaEnv.stdout.includes('dep_val'), viaEnv.stdout);
+  fs.rmSync(envIncDir, { recursive: true, force: true });
+  fs.rmSync(envWorkDir, { recursive: true, force: true });
 
   // Failure paths: the CLI must report path:line and never be mistaken for success.
   const missing = await lib.runExpand(path.join(caseDir, 'does-not-exist.cpp'), options);
@@ -101,6 +121,22 @@ const options = { executable: exe, std: 'c++17', includePaths: [caseDir], define
     spawnFailed = true;
   }
   assert.ok(spawnFailed, 'a missing executable must reject, not resolve');
+
+  // --- Issue 5: stdout/stderr 必须按流式 UTF-8 解码，跨块拆分的中文字符不能损坏。
+  const utf8Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'algocopy-utf8-'));
+  const utf8Probe = path.join(utf8Dir, 'probe.js');
+  fs.writeFileSync(utf8Probe, [
+    "process.stdout.write(Buffer.from([0xe4]));",
+    "process.stderr.write(Buffer.from([0xe4]));",
+    "setTimeout(() => {",
+    "  process.stdout.write(Buffer.from([0xb8, 0xad, 0x0a]));",
+    "  process.stderr.write(Buffer.from([0xb8, 0xad, 0x0a]));",
+    "}, 100);",
+  ].join('\n'));
+  const utf8 = await lib.runExpand(utf8Probe, { executable: process.execPath, cwd: utf8Dir });
+  assert.strictEqual(utf8.stdout, '中\n', 'stdout UTF-8 split across chunks was corrupted');
+  assert.strictEqual(utf8.stderr, '中\n', 'stderr UTF-8 split across chunks was corrupted');
+  fs.rmSync(utf8Dir, { recursive: true, force: true });
 
   console.log('extension smoke test passed (' + lines + ' lines, ' + chars + ' chars)');
 })().catch((err) => { console.error(err); process.exit(1); });
