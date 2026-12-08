@@ -43,7 +43,7 @@ AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展
 - 已配置的构建目录可在 MSVC 开发者环境中运行 `cmake --build build`。`scripts/build.bat` 含本机绝对路径，会先删除 `build/` 再配置，使用前核对路径。运行和分发时将 `clang-resource/` 与 CLI 放在同一目录。
 - 运行 `node tests/run_tests.mjs`、`node extensions/vscode/test/smoke.cjs`、`node extensions/vscode/test/activation.cjs`，以及纯文本单测 `./build/algocopy_text_tests.exe`（或 `ctest --test-dir build`）。回归脚本按 `GXX` 或 PATH 上的 `g++` 找编译器，不再写死本机路径。新增回归放在 `tests/cases/`，通过 `case.json` 配置语言版本、编译宏、输入与断言。
 - `pwsh -File scripts/package-vsix.ps1` 生成内嵌 CLI 和资源头的 VSIX，`pwsh -File scripts/package.ps1` 生成 Windows ZIP。用 `code --install-extension .\dist\algocopy-0.1.0.vsix --force` 安装，再在 VS Code 重载窗口。
-- `.github/workflows/build.yml` 在 `windows-latest` 上做全流程验证：装 MSVC 环境、按需缓存并解包 LLVM 23.1.5 到 `C:/llvm`、跑 `scripts/build-deps.ps1` 编 zlib/zstd、配置并构建、用 MSYS2 UCRT64 的 g++ 跑回归与插件冒烟/激活测试、跑纯文本单测，失败时上传 `tests/out`。另有 `linux-unit` job 用系统 g++ 直接编译并运行 `tests/unit/text_test.cpp`，验证纯文本工具跨平台可移植（完整 Linux 链接构建仍受限于 `third_party` 静态库，暂未纳入 CI）。CI 主流程只跑 Windows，因为这是唯一实测平台。
+- `.github/workflows/build.yml` 在 `windows-latest` 上做全流程验证：装 MSVC 环境、按需缓存并解包 LLVM 23.1.5 到 `C:/llvm`、跑 `scripts/build-deps.ps1` 编 zlib/zstd、配置并构建、用 MSYS2 UCRT64 的 g++ 跑回归与插件冒烟/激活测试、跑纯文本单测，失败时上传 `tests/out`。另有两个 Linux job：`linux` 用官方 LLVM 23.1.5 Linux 预编译包（`LLVM-23.1.5-Linux-X64.tar.xz`）+ 系统 zlib/zstd 做完整 configure/build 并跑 ctest 与三阶段回归；`linux-unit` 用系统 g++ 快速跑纯文本单测。`third_party/` 下的 `.lib` 仅 Windows 需要，Linux 经 `-DZLIB_LIB/-DZSTD_LIB/-DZSTD_INCLUDE` 用系统库替代。CI 主力仍是 Windows（唯一本地实测平台），Linux job 用于覆盖跨平台构建。
 
 ## 已知边界
 
