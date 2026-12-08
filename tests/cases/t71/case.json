@@ -1,0 +1,6 @@
+{
+  "std": "c++17",
+  "args": ["--keep-conditions", "-Itests/cases/t71/inc"],
+  "mustContain": ["inline int value()"],
+  "mustNotContain": ["#include \"dep.hpp\""]
+}

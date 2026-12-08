@@ -37,6 +37,8 @@ struct RenderInput {
   unsigned main_fid = 0;
   // 预处理打开过的文件，用来把 FileID 哈希还原成路径；--line-directives 需要它。
   const std::vector<clang::FileID>* fids = nullptr;
+  // 用户的 -I 搜索目录；--keep-conditions 拼接时用来解析来自 -I 的本地头。
+  const std::vector<std::string>* include_dirs = nullptr;
   // 在每个片段前插入 #line，让编译器的诊断指向原始文件与行号。
   bool line_directives = false;
 };

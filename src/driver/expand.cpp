@@ -176,11 +176,12 @@ class ExpandAction : public ASTFrontendAction {
                std::vector<std::string>* warnings, algocopy::ExpandStats* stats,
                std::vector<std::string> assumed, bool keep_conditions,
                const std::vector<std::string>* preentered,
-               unsigned preentered_prefix, bool line_directives)
+               unsigned preentered_prefix, bool line_directives,
+               std::vector<std::string> include_dirs)
       : code_(code), errors_(errors), warnings_(warnings), stats_(stats),
         assumed_(std::move(assumed)), keep_conditions_(keep_conditions),
         preentered_(preentered), preentered_prefix_(preentered_prefix),
-        line_directives_(line_directives) {}
+        line_directives_(line_directives), include_dirs_(std::move(include_dirs)) {}
 
   std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance& ci, StringRef file) override {
     (void)file;
@@ -199,6 +200,7 @@ class ExpandAction : public ASTFrontendAction {
   unsigned preenteredPrefix() const { return preentered_prefix_; }
   // 是否在展开结果里插入 #line（--line-directives）。
   bool lineDirectives() const { return line_directives_; }
+  const std::vector<std::string>& includeDirs() const { return include_dirs_; }
 
   std::string* code_;
   std::vector<std::string>* errors_;
@@ -209,6 +211,7 @@ class ExpandAction : public ASTFrontendAction {
   const std::vector<std::string>* preentered_ = nullptr;
   unsigned preentered_prefix_ = 0;
   bool line_directives_ = false;
+  std::vector<std::string> include_dirs_;
 };
 
 // 统计没能通过可达闭包的顶层用户声明数量，
@@ -269,6 +272,7 @@ void ExpandConsumer::HandleTranslationUnit(ASTContext& ctx) {
     raw.macros = &rec_->macros();
     raw.includes = &rec_->includes();
     raw.masks = &rec_->masks();
+    raw.include_dirs = &action_.includeDirs();
     const FileID main_id = sm.getMainFileID();
     raw.main_fid = main_id.isInvalid() ? 0 : algocopy::Recorder::hashOf(main_id);
     *action_.code_ = algocopy::renderConcatTranslationUnit(raw);
@@ -323,16 +327,17 @@ class ExpandFactory : public clang::tooling::FrontendActionFactory {
                 std::vector<std::string>* warnings, algocopy::ExpandStats* stats,
                 std::vector<std::string> assumed, bool keep_conditions,
                 const std::vector<std::string>* preentered,
-                unsigned preentered_prefix, bool line_directives)
+                unsigned preentered_prefix, bool line_directives,
+                std::vector<std::string> include_dirs)
       : code_(code), errors_(errors), warnings_(warnings), stats_(stats),
         assumed_(std::move(assumed)), keep_conditions_(keep_conditions),
         preentered_(preentered), preentered_prefix_(preentered_prefix),
-        line_directives_(line_directives) {}
+        line_directives_(line_directives), include_dirs_(std::move(include_dirs)) {}
 
   std::unique_ptr<FrontendAction> create() override {
     return std::make_unique<ExpandAction>(code_, errors_, warnings_, stats_, assumed_,
                                           keep_conditions_, preentered_,
-                                          preentered_prefix_, line_directives_);
+                                          preentered_prefix_, line_directives_, include_dirs_);
   }
 
  private:
@@ -345,6 +350,7 @@ class ExpandFactory : public clang::tooling::FrontendActionFactory {
   const std::vector<std::string>* preentered_ = nullptr;
   unsigned preentered_prefix_ = 0;
   bool line_directives_ = false;
+  std::vector<std::string> include_dirs_;
 };
 
 // 向 PATH 里的 g++ 询问它的 target triple，好让 libstdc++ 的头文件能被解析到。
@@ -546,7 +552,7 @@ ExpandResult expandTranslationUnit(const Options& opts, const char* argv0) {
     if (opts.use_stdin) tool.mapVirtualFile(main_path, main_text);
     ExpandFactory factory(&code, &result.errors, &result.warnings, &stats, assumed,
                           opts.keep_conditions, &preentered, preentered_prefix,
-                          opts.line_directives);
+                          opts.line_directives, opts.include_dirs);
     (void)tool.run(&factory);
   };
 
