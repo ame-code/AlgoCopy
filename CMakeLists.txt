@@ -98,8 +98,6 @@ else()
 endif()
 
 target_link_libraries(algocopy PRIVATE
-  "${ZLIB_LIB}"
-  "${ZSTD_LIB}"
   ${LLVM_SYSTEM_LIBS}
   clangTooling
   clangFrontend
@@ -113,6 +111,12 @@ target_link_libraries(algocopy PRIVATE
   clangAST
   clangLex
   clangBasic
+  # zlib/zstd 必须排在引用它们的 LLVM 静态库之后：ld 是顺序解析，放在前面时
+  # libLLVMSupport.a 里对 compressBound/ZSTD_*/crc32 的引用尚未出现，这些 .so
+  # 会被 --as-needed 丢弃，最终报一堆 undefined reference。Windows 的 MSVC 链接器
+  # 多趟解析，顺序不敏感，移到末尾同样安全。
+  "${ZLIB_LIB}"
+  "${ZSTD_LIB}"
 )
 target_include_directories(algocopy PRIVATE "${ZSTD_INCLUDE}")
 

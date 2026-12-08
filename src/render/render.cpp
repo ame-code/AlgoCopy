@@ -294,7 +294,6 @@ class Renderer {
   bool isEmittable(const Decl* d) const;
   bool declText(const Decl* d, Piece& out,
                 SourceLocation begin_override = SourceLocation()) const;
-  bool containerBraces(const Decl* d, Piece& open, Piece& close) const;
   unsigned fidOf(SourceLocation loc) const;
   bool namespaceKept(const NamespaceDecl* ns) const;
   bool targetKept(const Decl* d) const;
@@ -500,30 +499,6 @@ bool Renderer::declText(const Decl* d, Piece& out, SourceLocation begin_override
       found == masks_.end() ? no_cuts : found->second;
   out.text = finishDecl(sliceMasked(buf, off, end_off, cuts));
   out.block = true;
-  return true;
-}
-
-bool Renderer::containerBraces(const Decl* d, Piece& open, Piece& close) const {
-  const SourceManager& sm = *in_.sm;
-  const SourceLocation begin = sm.getExpansionLoc(d->getBeginLoc());
-  const SourceLocation end = sm.getExpansionLoc(d->getEndLoc());
-  if (begin.isInvalid() || end.isInvalid()) return false;
-  const FileID fid = sm.getFileID(begin);
-  if (fid != sm.getFileID(end)) return false;
-  const StringRef buf = sm.getBufferOrFake(fid).getBuffer();
-  const unsigned off = sm.getFileOffset(begin);
-  const unsigned end_off = sm.getFileOffset(end);
-  unsigned i = off;
-  while (i < end_off && buf[i] != 0x7B) ++i;
-  if (i >= end_off) return false;
-  open.offset = off;
-  open.child = 0;
-  open.text = trimRight(buf.substr(off, i + 1 - off).str());
-  open.block = false;
-  close.offset = end_off;
-  close.child = 0;
-  close.text = "}";
-  close.block = false;
   return true;
 }
 
