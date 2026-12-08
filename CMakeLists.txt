@@ -100,7 +100,11 @@ else()
   # 于是 libz.so/libzstd.so 在「此刻还没有 undefined 符号」时被丢弃，最终
   # libLLVMSupport.a 里的 compressBound/ZSTD_*/crc32 全部 undefined。
   # 关闭 --as-needed 后这些 .so 会被保留，其符号即可解析后面 archive 的引用。
-  target_link_options(algocopy PRIVATE -Wl,--no-as-needed)
+  # 该选项只有 GNU ld/lld 支持；Apple 的 ld64 不接受，所以在 macOS（APPLE）跳过，
+  # 避免把「未实测」变成「必然链接失败」。
+  if(UNIX AND NOT APPLE)
+    target_link_options(algocopy PRIVATE -Wl,--no-as-needed)
+  endif()
 endif()
 
 target_link_libraries(algocopy PRIVATE

@@ -368,7 +368,6 @@ const ToolchainProbe& probeToolchain() {
     // 命令字符串交给 cmd.exe/sh 二次解析。Windows 的 CreateProcess 不会自己搜
     // PATH，所以必须先 findProgramByName 解析成绝对路径。
     if (llvm::ErrorOr<std::string> program = llvm::sys::findProgramByName("g++")) {
-      cached.gpp_found = true;
       std::error_code ec;
       std::filesystem::path tmp = std::filesystem::temp_directory_path(ec);
       if (ec) tmp = std::filesystem::path(".");
@@ -385,13 +384,20 @@ const ToolchainProbe& probeToolchain() {
       redirects.push_back(std::nullopt);
       std::string exec_error;
       bool failed = false;
-      llvm::sys::ExecuteAndWait(*program, args, std::nullopt, redirects, 0, 0, &exec_error,
-                                &failed);
-      std::ifstream in(algocopy::pathOf(dump_path), std::ios::binary);
-      if (in) {
-        std::ostringstream ss;
-        ss << in.rdbuf();
-        out = ss.str();
+      const int rc = llvm::sys::ExecuteAndWait(*program, args, std::nullopt, redirects, 0, 0,
+                                               &exec_error, &failed);
+      // 只有真正跑成功才算「找到可用的 g++」。findProgramByName 成功但执行失败时
+      // （例如权限/装载问题），不能置 gpp_found，否则后面不会报「未找到 g++」的提示。
+      if (!failed && rc == 0) {
+        std::ifstream in(algocopy::pathOf(dump_path), std::ios::binary);
+        if (in) {
+          std::ostringstream ss;
+          ss << in.rdbuf();
+          out = ss.str();
+        }
+        cached.gpp_found = true;
+      } else {
+        out.clear();
       }
       std::error_code remove_ec;
       std::filesystem::remove(algocopy::pathOf(dump_path), remove_ec);

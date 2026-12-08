@@ -17,7 +17,8 @@
     "Other"
   ],
   "activationEvents": [
-    "onCommand:algocopy.expand"
+    "onCommand:algocopy.expand",
+    "onCommand:algocopy.expandToFile"
   ],
   "main": "./extension.js",
   "contributes": {
