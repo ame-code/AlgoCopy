@@ -123,6 +123,14 @@ for (const name of cases) {
   // 一次归一化，后面所有分支共用：负例、watch、正例都从这里取 args。
   const argList = normalizeArgs(config.args || []);
   const outDir = join(workDir, name);
+  // 需要真实 CRLF 字节的用例：从 LF 源在输出目录里生成一份 CRLF 副本，
+  // 避免 Git/编辑器的换行转换让用例失效。原始编译与展开都针对这份副本。
+  let inputMain = main;
+  if (config.crlf) {
+    mkdirSync(outDir, { recursive: true });
+    inputMain = join(outDir, "main-crlf.cpp");
+    writeFileSync(inputMain, readFileSync(main, "utf8").replace(/\r\n/g, "\n").replace(/\n/g, "\r\n"));
+  }
   const problems = [];
   // 每个用例独占一份 PCH 缓存，避免互相驱逐、也避免踩到用户自己的缓存。
   // 放在这里而不是正例分支里，是因为 --watch 用例同样要隔离：
@@ -141,7 +149,7 @@ for (const name of cases) {
       const outputArgs = config.omitOutput ? [] : ["-o", join(outDir, "expanded.cpp")];
       const res = spawnSync(
         exe,
-        [main, ...outputArgs, "--std=" + std, ...defines.map((d) => "-D" + d), ...argList],
+        [inputMain, ...outputArgs, "--std=" + std, ...defines.map((d) => "-D" + d), ...argList],
         { encoding: "utf8", timeout: config.timeoutMs || 30000 },
       );
       if (res.status === 0) problems.push("expected a nonzero exit code");
@@ -267,7 +275,7 @@ for (const name of cases) {
     // 「同一套编译选项」，只给工具不给编译器的话，靠 -I 才找得到的头在阶段 ①
     // 就编译不过（t60 的 __has_include 就是这种形状），-U 更会让两版宏集不一致。
     const stdArgs = ["-std=" + std, ...defines.map((d) => "-D" + d), ...compilerArgsFrom(argList)];
-    const err1 = compileOne([...stdArgs, "-o", origExe, main], "stage 1 (original)");
+    const err1 = compileOne([...stdArgs, "-o", origExe, inputMain], "stage 1 (original)");
     if (err1) problems.push(err1);
 
     // 展开。
@@ -277,17 +285,17 @@ for (const name of cases) {
     const commonArgs = ["-o", expandedFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList];
     // 用例里的 stdin 走 --stdin 路径：同样的源码从 stdin 进来而不是作为文件参数，
     // 输出必须逐字节一致。
-    const expandArgs = config.stdin ? ["--stdin", "--stdin-name", main, ...commonArgs] : [main, ...commonArgs];
+    const expandArgs = config.stdin ? ["--stdin", "--stdin-name", main, ...commonArgs] : [inputMain, ...commonArgs];
     // 用 spawnSync 而不是 run：即使展开成功也要拿到 stderr，
     // 条件编译的 warning 就写在那里。
     const expandRes = spawnSync(exe, expandArgs, {
       encoding: "utf8",
-      input: config.stdin ? readFileSync(main) : undefined,
+      input: config.stdin ? readFileSync(inputMain) : undefined,
       env: pchEnv,
     });
     if (config.stdin && expandRes.status === 0) {
       const viaFile = join(outDir, "expanded-file.cpp");
-      const fileRes = spawnSync(exe, [main, "-o", viaFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList], { encoding: "utf8" });
+      const fileRes = spawnSync(exe, [inputMain, "-o", viaFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList], { encoding: "utf8" });
       if (fileRes.status !== 0) problems.push("file-mode expansion failed:\n" + fileRes.stderr);
       else if (existsSync(viaFile) && existsSync(expandedFile)) {
         if (readFileSync(viaFile, "utf8") !== readFileSync(expandedFile, "utf8"))
@@ -366,10 +374,10 @@ for (const name of cases) {
         const warmCommon = ["-o", warmFile, "--std=" + std, ...defines.map((d) => "-D" + d), ...verifyArgs, ...argList];
         const warmArgs = config.stdin
           ? ["--stdin", "--stdin-name", main, ...warmCommon]
-          : [main, ...warmCommon];
+          : [inputMain, ...warmCommon];
         const warmRes = spawnSync(exe, warmArgs, {
           encoding: "utf8",
-          input: config.stdin ? readFileSync(main) : undefined,
+          input: config.stdin ? readFileSync(inputMain) : undefined,
           env: pchEnv,
         });
         if (warmRes.status !== 0) {
