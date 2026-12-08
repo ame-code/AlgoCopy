@@ -1,0 +1,6 @@
+{
+  "std": "c++17",
+  "args": ["--keep-conditions"],
+  "mustContain": ["inline int value()", "via_a", "via_b"],
+  "mustNotContain": ["#include \"dep.hpp\"", "#include \"a.hpp\"", "#include \"b.hpp\""]
+}

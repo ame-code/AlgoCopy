@@ -84,11 +84,25 @@ class Concat {
         if (begin < pos) continue;
         out.append(*text, pos, begin - pos);
         bool replaced = false;
-        if (rec->keep || rec->child_fid == 0) {
+        // 被打开文件的路径：首次内联时取 child_path，被预处理器跳过时 child_path 为空，
+        // 退回 include 指令解析出的 target。两种来源都是同一份文件的规范化路径。
+        const std::string child_path = !rec->child_path.empty() ? rec->child_path : rec->target;
+        if (rec->keep) {
+          // 系统头：原样保留 include 指令，交给目标编译器解析。
           out.append(*text, begin, end - begin);
           replaced = true;
+        } else if (rec->child_fid == 0) {
+          // 预处理器没有进入这个文件，说明它是被 #pragma once / 头文件守卫挡下的
+          // 重复包含（无守卫头会再次进入，因此 child_fid 非 0）。此前已经内联过同一个
+          // 受保护头时，这里不能再把原始 include 行补回来：否则输出里残留本地头引用，
+          // 隔离目录编译会缺文件、原目录编译又会重定义。
+          const bool guarded = !child_path.empty() && headerGuardOf(child_path).guarded();
+          if (!(guarded && expanded_.count(child_path) > 0)) {
+            // 判不清是「已内联的受保护头」时保守保留原样，行为与旧版一致。
+            out.append(*text, begin, end - begin);
+          }
+          replaced = true;
         } else {
-          const std::string child_path = !rec->child_path.empty() ? rec->child_path : rec->target;
           const bool guarded = !child_path.empty() && headerGuardOf(child_path).guarded();
           if (guarded && expanded_.count(child_path) > 0) {
             replaced = true;  // 已经拼接过一次；有守卫时再包含一次是空的
