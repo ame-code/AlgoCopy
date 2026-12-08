@@ -95,6 +95,12 @@ if(MSVC)
   target_compile_options(algocopy PRIVATE /wd4100)
 else()
   target_compile_options(algocopy PRIVATE -fno-rtti -fno-exceptions -Wall -Wextra)
+  # Ubuntu 的 gcc 默认启用 --as-needed。CMake 会把 clang/LLVM 的接口依赖
+  # （含 libLLVMSupport.a）排到链接命令末尾，而 zlib/zstd 作为显式项排在它之前；
+  # 于是 libz.so/libzstd.so 在「此刻还没有 undefined 符号」时被丢弃，最终
+  # libLLVMSupport.a 里的 compressBound/ZSTD_*/crc32 全部 undefined。
+  # 关闭 --as-needed 后这些 .so 会被保留，其符号即可解析后面 archive 的引用。
+  target_link_options(algocopy PRIVATE -Wl,--no-as-needed)
 endif()
 
 target_link_libraries(algocopy PRIVATE
