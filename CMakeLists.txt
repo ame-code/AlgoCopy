@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
-project(AlgoCopy VERSION 0.1.0 LANGUAGES CXX)
+
+# 唯一版本来源：仓库根 version.txt。打包与安装脚本也读同一个文件。
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/version.txt" ALGOCOPY_VERSION LIMIT_COUNT 1)
+string(STRIP "${ALGOCOPY_VERSION}" ALGOCOPY_VERSION)
+if(NOT ALGOCOPY_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+  message(FATAL_ERROR "version.txt must contain a plain x.y.z version, got '${ALGOCOPY_VERSION}'")
+endif()
+
+project(AlgoCopy VERSION ${ALGOCOPY_VERSION} LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

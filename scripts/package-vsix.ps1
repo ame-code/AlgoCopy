@@ -2,10 +2,15 @@
 # installed with `code --install-extension`, which also updates the extension
 # host cache. Hand-copying a folder into ~/.vscode/extensions is not enough:
 # VS Code may mark it obsolete and never load it.
-param([string]$Version = "0.1.0", [switch]$NoBundle)
+param([string]$Version = "", [switch]$NoBundle)
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
+if (-not $Version) {
+  $Version = (Get-Content -Raw (Join-Path $root "version.txt")).Trim()
+}
+& (Join-Path $PSScriptRoot "check-version.ps1") -Version $Version
+
 $dist = Join-Path $root "dist"
 $stage = Join-Path $dist "vsix"
 $ext = Join-Path $root "extensions\vscode"
