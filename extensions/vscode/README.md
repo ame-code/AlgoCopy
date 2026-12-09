@@ -13,7 +13,7 @@
 bash scripts/install-extension.sh        # Windows: scripts\install-extension.bat
 # 或手工：
 pwsh -File scripts/package-vsix.ps1
-code --install-extension dist/algocopy-0.1.0.vsix --force
+code --install-extension "dist/algocopy-$(cat version.txt).vsix" --force
 ```
 
 VSIX 内嵌了 `bin/algocopy.exe` 与 `bin/clang-resource/`，装完重载窗口（`Developer: Reload Window`）即可用，不需要另外配置路径。

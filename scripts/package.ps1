@@ -1,8 +1,13 @@
 # Packages a release zip: CLI + clang builtin headers + the VS Code extension.
-param([string]$Version = "0.1.0")
+param([string]$Version = "")
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
+if (-not $Version) {
+  $Version = (Get-Content -Raw (Join-Path $root "version.txt")).Trim()
+}
+& (Join-Path $PSScriptRoot "check-version.ps1") -Version $Version
+
 $exe = Join-Path $root "build\algocopy.exe"
 if (-not (Test-Path $exe)) { throw "build\algocopy.exe not found; run scripts\build.bat first" }
 

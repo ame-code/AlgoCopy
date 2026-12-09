@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AlgoCopy · 品牌标志</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #102a36;
+      --muted: #65747a;
+      --paper: #f2f4ef;
+      --green: #36d6b0;
+      --white: #f5f4ec;
+      font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--paper);
+      color: var(--ink);
+      display: grid;
+      place-items: center;
+      padding: 48px 22px;
+    }
+    main { width: min(900px, 100%); }
+    .intro { margin-bottom: 28px; }
+    .intro p { margin: 0 0 12px; color: #168b75; font-size: 14px; font-weight: 650; letter-spacing: .04em; }
+    h1 { margin: 0; font-size: clamp(32px, 5vw, 52px); letter-spacing: -.055em; line-height: 1.05; }
+    .intro .sub { margin-top: 14px; color: var(--muted); font-size: 16px; line-height: 1.6; max-width: 640px; }
+    .stage { display: grid; grid-template-columns: 1.2fr .8fr; gap: 16px; }
+    .panel { min-height: 290px; padding: 30px; border-radius: 8px; display: flex; flex-direction: column; justify-content: space-between; }
+    .panel.dark { background: var(--ink); color: var(--white); }
+    .panel.light { background: #fff; border: 1px solid #dce3de; }
+    .caption { color: inherit; opacity: .66; font-size: 13px; line-height: 1.5; }
+    .lockup { display: flex; align-items: center; gap: 18px; }
+    .lockup img { width: 86px; height: 86px; flex: 0 0 auto; }
+    .wordmark { font-size: clamp(30px, 4.5vw, 48px); font-weight: 720; letter-spacing: -.075em; line-height: 1; }
+    .wordmark span { color: var(--green); }
+    .tagline { margin-top: 9px; color: inherit; opacity: .66; font-size: 14px; }
+    .icon-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .icon-row img { width: 76px; height: 76px; }
+    .mini { display: flex; align-items: center; gap: 8px; }
+    .mini img { width: 38px; height: 38px; border-radius: 9px; }
+    .mini img:last-child { width: 26px; height: 26px; border-radius: 6px; }
+    .notes { margin-top: 16px; padding: 22px 4px; border-top: 1px solid #d0d9d3; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+    .notes h2 { margin: 0 0 7px; font-size: 15px; }
+    .notes p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
+    .palette { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .swatch { width: 22px; height: 22px; border-radius: 50%; border: 1px solid #102a3618; }
+    @media (max-width: 680px) {
+      body { padding: 30px 16px; }
+      .stage, .notes { grid-template-columns: 1fr; }
+      .panel { min-height: 225px; padding: 24px; }
+      .lockup img { width: 70px; height: 70px; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .lockup img { animation: settle .65s cubic-bezier(.2,.75,.25,1) both; }
+      @keyframes settle { from { opacity: 0; transform: translateY(7px) scale(.96); } to { opacity: 1; transform: none; } }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="intro">
+      <p>AlgoCopy / brand identity</p>
+      <h1>多路汇流，化为一份提交。</h1>
+      <div class="sub">AlgoCopy 正式选用方向 A：三路代码线在解析节点汇合，形成单一、可带走的题解文件。</div>
+    </header>
+    <section class="stage" aria-label="AlgoCopy 正式标志展示">
+      <article class="panel dark">
+        <div class="caption">主字标 · 深色背景</div>
+        <div class="lockup">
+          <img src="algocopy-mark.svg" alt="三路代码流汇成一条输出的 AlgoCopy 标志">
+          <div>
+            <div class="wordmark">Algo<span>Copy</span></div>
+            <div class="tagline">C++ solution, ready to submit.</div>
+          </div>
+        </div>
+        <div class="caption">正式 Logo · 方向 A</div>
+      </article>
+      <article class="panel light">
+        <div class="caption">独立图形 · 浅色背景与应用图标尺寸</div>
+        <div class="icon-row">
+          <img src="algocopy-mark.svg" alt="AlgoCopy 独立图形标">
+          <div class="mini" aria-label="小尺寸预览">
+            <img src="algocopy-mark.svg" alt="38 像素图标">
+            <img src="algocopy-mark.svg" alt="26 像素图标">
+          </div>
+        </div>
+        <div class="caption">海军蓝、代码青绿、解析节点金与暖白</div>
+      </article>
+    </section>
+    <section class="notes" aria-label="标志设计说明">
+      <div>
+        <h2>图形含义</h2>
+        <p>三条输入线代表多文件依赖；中心节点代表语法分析与整理；单一输出线指向可直接提交的单文件代码。</p>
+      </div>
+      <div>
+        <h2>品牌色</h2>
+        <p>海军蓝传达稳定与专业，青绿突出代码流，暖金标出关键解析节点。图形可独立用于 CLI、VS Code 与文档。</p>
+        <div class="palette" aria-label="品牌色板">
+          <span class="swatch" style="background:#102a36" title="深海军蓝"></span>
+          <span class="swatch" style="background:#36d6b0" title="代码青绿"></span>
+          <span class="swatch" style="background:#f4b860" title="解析节点金"></span>
+          <span class="swatch" style="background:#f5f4ec" title="暖白"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

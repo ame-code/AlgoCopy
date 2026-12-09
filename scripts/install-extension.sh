@@ -14,5 +14,6 @@ fi
 psh=pwsh
 command -v pwsh >/dev/null 2>&1 || psh=powershell.exe
 "$psh" -NoProfile -ExecutionPolicy Bypass -File "$root/scripts/package-vsix.ps1"
-code --install-extension "$root/dist/algocopy-0.1.0.vsix" --force
+version=$(tr -d '[:space:]' < "$root/version.txt")
+code --install-extension "$root/dist/algocopy-$version.vsix" --force
 echo "installed; reload the VS Code window to activate it"
