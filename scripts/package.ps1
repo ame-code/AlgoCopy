@@ -25,6 +25,17 @@ Copy-Item (Join-Path $root "README.md") $stage
 Copy-Item (Join-Path $root "FEATURES.md") $stage
 Copy-Item -Recurse (Join-Path $root "docs") (Join-Path $stage "docs")
 
+# 许可证与归属材料：项目 MIT 许可 + 第三方组件许可正文（取自实际依赖版本）。
+Copy-Item (Join-Path $root "LICENSE") $stage
+Copy-Item (Join-Path $root "THIRD-PARTY-NOTICES.txt") $stage
+$licenses = Join-Path $root "third_party\licenses"
+if (-not (Test-Path $licenses)) {
+  throw "third_party\licenses not found; licence texts are required for distribution"
+}
+$licDest = Join-Path $stage "third_party\licenses"
+New-Item -ItemType Directory -Force -Path $licDest | Out-Null
+Copy-Item (Join-Path $licenses "*") $licDest -Recurse
+
 $zip = Join-Path $dist ("algocopy-" + $Version + "-win64.zip")
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip

@@ -1,0 +1,6 @@
+{
+  "std": "c++17",
+  "args": ["--keep-conditions"],
+  "mustContain": ["inline int leaf_val()", "inline int extra_val()"],
+  "mustNotContain": ["#include \"extra.hpp\"", "#include \"leaf.hpp\""]
+}

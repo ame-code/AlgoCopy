@@ -90,8 +90,11 @@ std::string Recorder::lineText(FileID fid, unsigned offset) const {
   unsigned i = begin;
   while (i < src.size()) {
     if (src[i] == 0x0A) {
-      // 紧挨在换行之前的反斜杠表示该指令的续行。
-      if (i > begin && src[i - 1] == 0x5C) {
+      // 紧挨在换行之前的反斜杠表示该指令的续行；CRLF 中反斜杠在 CR 之前，
+      // 所以要先跳过 CR 再看前一个字节，否则续行判断永远不成立，宏体会被截断。
+      unsigned before = i;
+      if (before > begin && src[before - 1] == 0x0D) --before;
+      if (before > begin && src[before - 1] == 0x5C) {
         end = i + 1;
         i = i + 1;
         continue;

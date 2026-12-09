@@ -17,6 +17,18 @@ Copy-Item (Join-Path $ext "extension.js") (Join-Path $stage "extension")
 Copy-Item (Join-Path $ext "README.md") (Join-Path $stage "extension")
 Copy-Item (Join-Path $ext "lib\expand.js") (Join-Path $stage "extension\lib")
 
+# 许可证与归属材料：项目 MIT 许可 + 第三方组件许可正文。
+# 放在 extension/ 下，用户安装后可在扩展目录内找到；内容取自实际依赖版本。
+Copy-Item (Join-Path $root "LICENSE") (Join-Path $stage "extension\LICENSE.txt")
+Copy-Item (Join-Path $root "THIRD-PARTY-NOTICES.txt") (Join-Path $stage "extension")
+$licenses = Join-Path $root "third_party\licenses"
+if (-not (Test-Path $licenses)) {
+  throw "third_party\licenses not found; licence texts are required for distribution"
+}
+$licDest = Join-Path $stage "extension\third_party\licenses"
+New-Item -ItemType Directory -Force -Path $licDest | Out-Null
+Copy-Item (Join-Path $licenses "*") $licDest -Recurse
+
 if (-not $NoBundle) {
   # Bundling the CLI makes the extension usable right after install; the CLI
   # looks for clang-resource next to its own executable.
@@ -42,6 +54,7 @@ $contentTypes = @'
   <Default Extension=".json" ContentType="application/json"/>
   <Default Extension=".js" ContentType="application/javascript"/>
   <Default Extension=".md" ContentType="text/markdown"/>
+  <Default Extension=".txt" ContentType="text/plain"/>
   <Default Extension=".vsixmanifest" ContentType="text/xml"/>
 </Types>
 '@

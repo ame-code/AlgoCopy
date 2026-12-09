@@ -1,0 +1,6 @@
+{
+  "std": "c++17",
+  "crlf": true,
+  "mustContain": ["#define SUM(a, b)", "((a) +", "int main()"],
+  "mustNotContain": ["#include"]
+}

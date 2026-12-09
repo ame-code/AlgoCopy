@@ -149,6 +149,24 @@ void GraphVisitor::traverseDeclaredType(Decl* d) {
     for (ParmVarDecl* param : fd->parameters()) {
       if (TypeSourceInfo* tsi = param->getTypeSourceInfo()) TraverseTypeLoc(tsi->getTypeLoc());
     }
+    // 返回类型同样写进输出：普通写法与 `auto f() -> T` 尾置写法都要记下依赖，
+    // 否则返回类型里用到的别名/类型定义会在可达性分析里被当作未引用而裁掉。
+    bool handled_return = false;
+    if (TypeSourceInfo* ftsi = fd->getTypeSourceInfo()) {
+      TypeLoc tl = ftsi->getTypeLoc();
+      if (auto fn = tl.getAs<FunctionTypeLoc>()) {
+        TypeLoc ret = fn.getReturnLoc();
+        if (!ret.isNull()) {
+          TraverseTypeLoc(ret);
+          handled_return = true;
+        }
+      }
+    }
+    if (!handled_return) {
+      std::vector<const Decl*> decls;
+      collectTypeDecls(fd->getReturnType(), decls);
+      for (const Decl* decl : decls) addEdge(owner_, decl);
+    }
     return;
   }
   if (auto* dd = dyn_cast<DeclaratorDecl>(d)) {

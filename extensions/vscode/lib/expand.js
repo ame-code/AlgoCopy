@@ -10,13 +10,76 @@ function expandVariables(value, vars) {
     Object.prototype.hasOwnProperty.call(vars, name) ? vars[name] : whole);
 }
 
-function resolveIncludePaths(includePaths, workspaceRoot, vars) {
+// Windows 盘符/UNC 与 POSIX 绝对路径都认，跨平台判断，避免在测试机上误判。
+function isAbsolutePathLike(p) {
+  return path.isAbsolute(p) || /^[A-Za-z]:[\\/]/.test(p) || /^\\\\/.test(p);
+}
+
+// 展开 include 路径里的 VS Code 占位符与环境变量（与 CLI 的 expandEnv 对齐）：
+//   ${NAME} 先查 VS Code 变量表，再查环境变量；$NAME 与 %NAME% 只查环境变量；
+//   开头的 ~ 用 HOME/USERPROFILE 展开。未知占位符原样保留，交给 CLI 再判断。
+function expandIncludeEntry(value, vars, env) {
+  const home = (env && (env.HOME || env.USERPROFILE)) || '';
+  let out = '';
+  for (let i = 0; i < value.length;) {
+    const ch = value[i];
+    if (ch === '~' && i === 0 && home) {
+      out += home;
+      i += 1;
+      continue;
+    }
+    if (ch === '$' && value[i + 1] === '{') {
+      const close = value.indexOf('}', i + 2);
+      if (close !== -1) {
+        const name = value.slice(i + 2, close);
+        if (vars && Object.prototype.hasOwnProperty.call(vars, name)) {
+          out += vars[name];
+        } else if (env && Object.prototype.hasOwnProperty.call(env, name)) {
+          out += env[name];
+        } else {
+          out += value.slice(i, close + 1);
+        }
+        i = close + 1;
+        continue;
+      }
+    }
+    if (ch === '$' && i + 1 < value.length && /[A-Za-z_]/.test(value[i + 1])) {
+      let j = i + 1;
+      while (j < value.length && /[A-Za-z0-9_]/.test(value[j])) j += 1;
+      const name = value.slice(i + 1, j);
+      if (env && Object.prototype.hasOwnProperty.call(env, name)) out += env[name];
+      else out += value.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === '%') {
+      const close = value.indexOf('%', i + 1);
+      if (close !== -1 && close > i + 1) {
+        const name = value.slice(i + 1, close);
+        if (env && Object.prototype.hasOwnProperty.call(env, name)) {
+          out += env[name];
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+// 先展开占位符/环境变量，再判断绝对相对：绝对路径（含环境变量展开出的绝对路径）
+// 直接规范化，相对路径才按工作区根补前缀。旧实现先 path.resolve() 再让 CLI 展开
+// 环境变量，`${VAR}` 会被拼成 `<workspace>\${VAR}`，绝对 include 目录永远找不到。
+function resolveIncludePaths(includePaths, workspaceRoot, vars, env) {
+  const environment = env || process.env;
+  const root = workspaceRoot || process.cwd();
   const out = [];
   for (const entry of includePaths || []) {
     if (!entry) continue;
-    const expanded = expandVariables(entry, vars);
-    // resolve() also normalizes separators for paths that are already absolute.
-    out.push(path.resolve(workspaceRoot || process.cwd(), expanded));
+    const expanded = expandIncludeEntry(String(entry), vars, environment);
+    out.push(isAbsolutePathLike(expanded) ? path.normalize(expanded) : path.resolve(root, expanded));
   }
   return out;
 }
@@ -108,6 +171,10 @@ function runExpand(file, options) {
       child.kill();
       reject(new Error('algocopy timed out after ' + (options.timeoutMs || 60000) + 'ms'));
     }, options.timeoutMs || 60000);
+    // 流式 UTF-8 解码：多字节字符可能被拆到两个 data 块里，
+    // 逐块 Buffer->string 会产生替换字符。交给流的解码器按码点拼接。
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { stdout += chunk; });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
     child.on('error', (err) => { clearTimeout(timer); reject(err); });
@@ -120,4 +187,4 @@ function stats(text) {
   return { lines, chars: text.length };
 }
 
-module.exports = { expandVariables, resolveIncludePaths, lookPath, resolveExecutable, findExecutable, buildArgs, runExpand, stats };
+module.exports = { expandVariables, expandIncludeEntry, isAbsolutePathLike, resolveIncludePaths, lookPath, resolveExecutable, findExecutable, buildArgs, runExpand, stats };
