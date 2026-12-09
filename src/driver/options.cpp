@@ -6,6 +6,8 @@
 #include <cstring>
 #include <string>
 
+#include "util/text.h"
+
 namespace algocopy {
 
 // CLI 解析所用的工具链是自动探测的；只有命令行给出的目录会叠加在它之上。
@@ -32,55 +34,7 @@ bool takeValue(int argc, char** argv, int& i, const std::string& arg,
   return false;
 }
 
-// 展开环境变量里的 ${NAME}、$NAME 与 %NAME%，以及开头的 ~。
-std::string expandEnv(const std::string& in) {
-  const char* home = std::getenv("HOME");
-  if (!home) home = std::getenv("USERPROFILE");
-  std::string out;
-  out.reserve(in.size());
-  for (size_t i = 0; i < in.size();) {
-    const char ch = in[i];
-    if (ch == '~' && i == 0 && home) {
-      out += home;
-      ++i;
-      continue;
-    }
-    if (ch == 36 && i + 1 < in.size() && in[i + 1] == '{') {
-      const size_t close = in.find('}', i + 2);
-      if (close != std::string::npos) {
-        const std::string name = in.substr(i + 2, close - i - 2);
-        if (const char* v = std::getenv(name.c_str())) out += v;
-        i = close + 1;
-        continue;
-      }
-    }
-    if (ch == 36 && i + 1 < in.size() &&
-        (std::isalpha(static_cast<unsigned char>(in[i + 1])) || in[i + 1] == '_')) {
-      size_t j = i + 1;
-      while (j < in.size() &&
-             (std::isalnum(static_cast<unsigned char>(in[j])) || in[j] == '_'))
-        ++j;
-      const std::string name = in.substr(i + 1, j - i - 1);
-      if (const char* v = std::getenv(name.c_str())) out += v;
-      i = j;
-      continue;
-    }
-    if (ch == '%') {
-      const size_t close = in.find('%', i + 1);
-      if (close != std::string::npos && close > i + 1) {
-        const std::string name = in.substr(i + 1, close - i - 1);
-        if (const char* v = std::getenv(name.c_str())) {
-          out += v;
-          i = close + 1;
-          continue;
-        }
-      }
-    }
-    out.push_back(ch);
-    ++i;
-  }
-  return out;
-}
+// 展开环境变量由 algocopy::expandEnv（util/text.h）负责。
 
 // 允许 c++17/c++20/c++23/c++26 以及等价的 gnu++NN 写法；前端本体接受更宽的
 // 取值，这里只挡住明显的拼写错误，避免把无效的 -std 传给 Clang 才报错。
@@ -137,6 +91,23 @@ bool parseOptions(int argc, char** argv, Options& out) {
       out.use_stdin = true;
       continue;
     }
+    // 长选项同样接受 --name=value，与 --std=/--target=/--verify-cmd= 保持一致。
+    if (startsWith(arg, "--include=")) {
+      out.include_dirs.push_back(arg.substr(10));
+      continue;
+    }
+    if (startsWith(arg, "--define=")) {
+      out.defines.push_back(arg.substr(9));
+      continue;
+    }
+    if (startsWith(arg, "--undef=")) {
+      out.undefs.push_back(arg.substr(8));
+      continue;
+    }
+    if (startsWith(arg, "--output=")) {
+      out.output_file = arg.substr(9);
+      continue;
+    }
     if (startsWith(arg, "-I") && arg.size() > 2) {
       out.include_dirs.push_back(arg.substr(2));
       continue;
@@ -185,6 +156,10 @@ bool parseOptions(int argc, char** argv, Options& out) {
       out.verify = true;
       continue;
     }
+    if (arg == "--verify-isolated") {
+      out.verify_isolated = true;
+      continue;
+    }
     if (!arg.empty() && arg[0] == '-') {
       out.error = "unknown option: " + arg;
       return false;
@@ -198,7 +173,7 @@ bool parseOptions(int argc, char** argv, Options& out) {
   }
   if (!isValidStd(out.std_version)) {
     out.error = "invalid --std value: " + out.std_version +
-                " (expected c++17, c++20, c++23 or c++26)";
+                " (expected c++17/20/23/26 or gnu++17/20/23/26)";
     return false;
   }
   for (std::string& dir : out.include_dirs) dir = expandEnv(dir);
@@ -222,6 +197,7 @@ void printUsage(const char* program) {
   std::printf("  --verify              compile the result with g++ to check it\n");
   std::printf("  --verify-cmd <cmd>    compiler used by --verify (default: g++,\n");
   std::printf("                        or ALGOCOPY_VERIFY_CMD)\n");
+  std::printf("  --verify-isolated     verify without any -I, proving the output is self-contained\n");
   std::printf("  --version             print the version and exit\n");
   std::printf("  --stdin               read the main file from stdin\n");
   std::printf("  --stdin-name <path>   treat stdin as this file (relative #include)\n");

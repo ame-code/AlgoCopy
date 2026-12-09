@@ -515,7 +515,6 @@ PchPlan planPch(const std::string& main_text, const std::vector<std::string>& cm
   plan.prefix_path = plan.cache_dir + "/" + plan.key + ".h";
   plan.pch_path = plan.cache_dir + "/" + plan.key + ".pch";
   plan.job_path = plan.cache_dir + "/" + plan.key + ".job";
-  plan.lock_path = plan.cache_dir + "/" + plan.key + ".lock";
   plan.entered_path = plan.cache_dir + "/" + plan.key + ".entered";
   plan.usable = fileExists(plan.pch_path);
   plan.buildable = !plan.usable && !fileExists(plan.cache_dir + "/" + plan.key + ".fail");

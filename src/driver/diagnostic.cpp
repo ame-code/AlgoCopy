@@ -8,8 +8,4 @@ std::string formatLocation(const std::string& file, unsigned line, unsigned colu
   return file + ":" + std::to_string(line) + ":" + std::to_string(column);
 }
 
-std::string Diagnostic::to_string() const {
-  return formatLocation(file, line, column) + ": error: " + message;
-}
-
 }  // namespace algocopy

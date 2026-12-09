@@ -46,6 +46,7 @@ algocopy [options] --stdin
   --verify               展开后调用 g++ 做一次语法检查，失败则不写输出
   --verify-cmd <cmd>     --verify 使用的编译器（默认 g++，
                          或 ALGOCOPY_VERIFY_CMD）
+  --verify-isolated      不带任何 -I 再编译一次，验证展开结果自包含（可直接提交 OJ）
   --stats-json           往 stderr 打一行 JSON：参与展开的文件、保留/裁掉的
                          声明数、字节数（给编辑器与 CI 解析用）
   --line-directives      在每个片段前插入 #line，展开后报错仍指回源文件与行号
@@ -108,8 +109,10 @@ E:/work/cpp/A.cpp:28:23: note: in instantiation of function template specializat
 ## 测试
 
 ```
-node tests/run_tests.mjs        # 61 个用例的三阶段验证
+node tests/run_tests.mjs        # 62 个用例 + 4 条 PCH 专项 + 1 条 --verify-isolated 检查
 node extensions/vscode/test/smoke.cjs
+node extensions/vscode/test/activation.cjs   # 扩展激活 e2e（vscode 桩 + 真实 CLI）
+./build/algocopy_text_tests.exe              # 纯文本工具单测（也可 ctest --test-dir build）
 ```
 
 三阶段验证对每个用例断言：`①` 原始多文件代码可编译运行；`②` 展开后的单文件在**相同编译选项**下可编译运行；`③` 同一输入产生完全相同的输出。任一阶段失败即判为工具 bug。
@@ -150,6 +153,7 @@ code --install-extension .\dist\algocopy-0.1.0.vsix --force
 - 采用语法级（AST 引用）分析而非完整语义分析：仅通过重载决议选中、或仅靠 ADL 找到的函数可能被误判为未使用。模板家族整体保留、类成员一律保留等保守策略降低了误删概率。
 - 条件编译按单一假定宏集求值；需要多套宏时请分别展开或用 `--keep-conditions`。平台宏不匹配的情况会以 warning 提示，但不会自动回退。
 - `--keep-conditions` 是纯文本拼接模式：不做裁剪，因此输出会包含所有分支与未使用代码。
+- `--verify` 会把 `-I` 一并传给编译器，所以只能证明「能和本地头一起编译」，证明不了自包含；想确认展开结果能独立提交到 OJ，用 `--verify-isolated`（不带任何 `-I`，残留的用户头 include 会直接失败）。
 - 标准库 include 行按解析到的绝对路径去重，并且**已经进入过 TU 的头文件**（其包含守卫已定义）不再重复输出：`#include <bits/stdc++.h>` 之后再写 `#include <cstddef>`、`#include <type_traits>`，这些行会消失，内容已经在 bits 里。`<cassert>`/`<assert.h>` 例外（配合 `#undef NDEBUG` 重新包含是有意义的）。
 - 不实现 P2（类成员裁剪、把平台/编译器宏纳入裁剪判定）；类成员一律保留。
 - 非 ASCII（含中文）路径：工具本身支持——命令行按 UTF-16 取回后再转 UTF-8，文件读写走宽字符路径。但 **MinGW 的 ld 无法在中文路径下创建输出文件**（ld.exe: cannot open output file ...: No such file or directory），所以用 g++ 编译时 -o 目标请放在纯 ASCII 目录；这是工具链限制，与展开无关。

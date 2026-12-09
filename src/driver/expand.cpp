@@ -370,20 +370,43 @@ const ToolchainProbe& probeToolchain() {
     cached_path = path_now;
     cached = ToolchainProbe();
     std::string out;
-#ifdef _WIN32
-    FILE* pipe = _popen("g++ -dumpmachine 2>NUL", "r");
-#else
-    FILE* pipe = popen("g++ -dumpmachine 2>/dev/null", "r");
-#endif
-    if (pipe != nullptr) {
-      cached.gpp_found = true;
-      char buf[256];
-      while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out += buf;
-#ifdef _WIN32
-      _pclose(pipe);
-#else
-      pclose(pipe);
-#endif
+    // 先解析 g++ 的绝对路径再直接运行，只捕获它的标准输出，不再让 _popen 把
+    // 命令字符串交给 cmd.exe/sh 二次解析。Windows 的 CreateProcess 不会自己搜
+    // PATH，所以必须先 findProgramByName 解析成绝对路径。
+    if (llvm::ErrorOr<std::string> program = llvm::sys::findProgramByName("g++")) {
+      std::error_code ec;
+      std::filesystem::path tmp = std::filesystem::temp_directory_path(ec);
+      if (ec) tmp = std::filesystem::path(".");
+      const std::u8string dump8 =
+          (tmp / ("algocopy-gpp-" + std::to_string(llvm::sys::Process::getProcessId()) + ".txt"))
+              .u8string();
+      const std::string dump_path(reinterpret_cast<const char*>(dump8.data()), dump8.size());
+      std::vector<llvm::StringRef> args;
+      args.push_back(*program);
+      args.push_back("-dumpmachine");
+      std::vector<std::optional<llvm::StringRef>> redirects;
+      redirects.push_back(std::nullopt);
+      redirects.push_back(llvm::StringRef(dump_path));
+      redirects.push_back(std::nullopt);
+      std::string exec_error;
+      bool failed = false;
+      const int rc = llvm::sys::ExecuteAndWait(*program, args, std::nullopt, redirects, 0, 0,
+                                               &exec_error, &failed);
+      // 只有真正跑成功才算「找到可用的 g++」。findProgramByName 成功但执行失败时
+      // （例如权限/装载问题），不能置 gpp_found，否则后面不会报「未找到 g++」的提示。
+      if (!failed && rc == 0) {
+        std::ifstream in(algocopy::pathOf(dump_path), std::ios::binary);
+        if (in) {
+          std::ostringstream ss;
+          ss << in.rdbuf();
+          out = ss.str();
+        }
+        cached.gpp_found = true;
+      } else {
+        out.clear();
+      }
+      std::error_code remove_ec;
+      std::filesystem::remove(algocopy::pathOf(dump_path), remove_ec);
     }
     while (!out.empty() && (out.back() == 0x0A || out.back() == 0x0D || out.back() == ' '))
       out.pop_back();
@@ -436,25 +459,29 @@ std::string resourceDir(const char* argv0) {
 
 namespace algocopy {
 
+namespace {
+// 是否需要自动补上默认的 -DONLINE_JUDGE：用户显式 -D/-U 了 ONLINE_JUDGE，或要求
+// 关闭默认宏时都不再补。展开、普通 verify、隔离 verify 共用同一判断，避免宏集漂移。
+bool needsDefaultOnlineJudge(const Options& opts) {
+  if (opts.no_default_defines) return false;
+  for (const std::string& def : opts.defines) {
+    const size_t eq = def.find('=');
+    if (def.substr(0, eq) == "ONLINE_JUDGE") return false;
+  }
+  for (const std::string& undef : opts.undefs)
+    if (undef == "ONLINE_JUDGE") return false;
+  return true;
+}
+}  // namespace
+
 std::vector<std::string> userCompileArgs(const Options& opts) {
   std::vector<std::string> args;
   args.push_back("-std=" + opts.std_version);
   for (const std::string& dir : opts.include_dirs) args.push_back("-I" + dir);
   for (const std::string& def : opts.defines) args.push_back("-D" + def);
   for (const std::string& undef : opts.undefs) args.push_back("-U" + undef);
-  // 条件编译所假定的宏集默认只有 ONLINE_JUDGE 一个；
-  // 本机编译器的宏是刻意不继承过来的。
-  bool defines_default = false;
-  bool undefines_default = false;
-  for (const std::string& def : opts.defines) {
-    const size_t eq = def.find('=');
-    if (def.substr(0, eq) == "ONLINE_JUDGE") defines_default = true;
-  }
-  for (const std::string& undef : opts.undefs) {
-    if (undef == "ONLINE_JUDGE") undefines_default = true;
-  }
-  if (!opts.no_default_defines && !defines_default && !undefines_default)
-    args.push_back("-DONLINE_JUDGE");
+  // 条件编译所假定的宏集默认只有 ONLINE_JUDGE 一个；本机编译器的宏不继承。
+  if (needsDefaultOnlineJudge(opts)) args.push_back("-DONLINE_JUDGE");
   return args;
 }
 
@@ -666,7 +693,7 @@ void rewriteTempPath(std::string& text, const std::string& tmp_path) {
 }  // namespace
 
 bool verifyExpandedCode(const Options& opts, const std::string& code,
-                        std::vector<std::string>* errors) {
+                        std::vector<std::string>* errors, bool isolated) {
   bool found = false;
   const std::string program = verifyProgram(opts, &found);
   if (!found) {
@@ -692,10 +719,17 @@ bool verifyExpandedCode(const Options& opts, const std::string& code,
 
   std::vector<std::string> args;
   args.push_back(program);
-  // 与展开共用同一套用户侧参数（-std/-I/-D/-U/ONLINE_JUDGE）。少了它们，
-  // 条件编译会按另一套宏求值：既可能误报（撞上没启用的 #error 分支），
-  // 也可能漏检（真正要编译的那一支根本没被检查）。
-  for (const std::string& arg : userCompileArgs(opts)) args.push_back(arg);
+  if (isolated) {
+    // 隔离模式：只给 -std 与默认的 ONLINE_JUDGE，刻意不带任何 -I/-D/-U。
+    // 这样残留的 #include "用户头" 会像在 OJ 上一样编译失败，真正验证自包含。
+    args.push_back("-std=" + opts.std_version);
+    if (needsDefaultOnlineJudge(opts)) args.push_back("-DONLINE_JUDGE");
+  } else {
+    // 与展开共用同一套用户侧参数（-std/-I/-D/-U/ONLINE_JUDGE）。少了它们，
+    // 条件编译会按另一套宏求值：既可能误报（撞上没启用的 #error 分支），
+    // 也可能漏检（真正要编译的那一支根本没被检查）。
+    for (const std::string& arg : userCompileArgs(opts)) args.push_back(arg);
+  }
   args.push_back("-fsyntax-only");
   args.push_back(src_path);
   std::vector<llvm::StringRef> refs;
