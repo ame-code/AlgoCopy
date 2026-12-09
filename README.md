@@ -1,185 +1,343 @@
 # AlgoCopy
 
-把使用本地头文件的多文件 C++ 题解，展开成可以直接提交到 OJ 的单文件代码。
-核心基于 LLVM/Clang LibTooling（真实的 C++ 前端，而不是正则或纯文本匹配）。
+![AlgoCopy Logo](docs/algocopy-mark.svg)
 
-## 组成
+> 将依赖本地头文件的多文件 C++ 题解，展开成可以直接提交到 OJ 的单文件代码。
 
-| 目录 | 内容 |
-| --- | --- |
-| `src/` | CLI 与展开引擎（Clang Tooling） |
-| `extensions/vscode/` | VS Code 插件（`Ctrl+Shift+C` 展开并复制） |
-| `tests/` | 回归用例 + 三阶段验证脚本 |
+AlgoCopy 基于 LLVM/Clang LibTooling 和 Clang AST 工作，不用正则或简单的文本拼接来猜测 C++ 依赖。它同时提供原生 CLI 和 VS Code 插件。
 
-## 构建（Windows / MSVC）
+[![powered by dsh](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
 
+## 目录
+
+- [适合什么场景](#适合什么场景)
+- [为什么不用直接拼接 include](#为什么不用直接拼接-include)
+- [快速开始](#快速开始)
+- [CLI 用法](#cli-用法)
+- [VS Code 插件](#vs-code-插件)
+- [核心行为](#核心行为)
+- [预编译头缓存](#预编译头缓存)
+- [测试与打包](#测试与打包)
+- [环境变量](#环境变量)
+- [已知边界](#已知边界)
+- [项目结构与文档](#项目结构与文档)
+
+## 适合什么场景
+
+你可以继续按模块组织竞赛代码：
+
+```text
+solution/
+├─ main.cpp
+└─ include/
+   ├─ graph.hpp
+   └─ fast_io.hpp
 ```
-# 1. 准备第三方静态库（一次性，生成 third_party/dist/{zlib,zstd}.lib）
+
+提交前用 AlgoCopy 把用户头文件展开到一个文件中：
+
+```bash
+algocopy main.cpp -I include --std=c++20 -o submit.cpp --verify-isolated
+```
+
+`submit.cpp` 可以直接交给只接受单文件的 OJ。`--verify-isolated` 不会把用户头文件搜索路径传给验证编译器，用来检查输出是否真正自包含。
+
+## 为什么不用直接拼接 `#include`
+
+| 场景 | 直接文本拼接 | AlgoCopy |
+| --- | --- | --- |
+| 菱形包含或循环包含 | 容易重复定义，甚至无限展开 | 按标准化绝对路径去重；守卫和 `#pragma once` 生效；无界循环会报错 |
+| 条件编译 | 可能带入本地调试分支 | 按假定宏集求值，默认只保留 `ONLINE_JUDGE` 分支 |
+| 未使用的函数、变量和宏 | 输出体积膨胀 | 从 `main` 和语义根沿 AST 引用关系裁剪 |
+| 标准库头 | 可能错误地展开实现细节 | 保留原始 `#include` 行 |
+| 错误定位 | 很难追溯到源文件 | 诊断包含文件绝对路径、行号和 include 上下文 |
+
+## 快速开始
+
+### 从已有二进制开始
+
+Windows 发布包包含：
+
+- `algocopy.exe`；
+- 与 CLI 配套的 `clang-resource/` 内建头文件；
+- 可直接安装的 VS Code VSIX；
+- `README.md`、`FEATURES.md`、`docs/`、许可证和第三方归属材料。
+
+CLI 与 `clang-resource/` 必须放在同一目录。运行时还需要一个可用的 `g++`，用于默认目标三元组探测；也可以使用 `--target=` 或 `ALGOCOPY_TARGET` 显式指定。
+
+### 从源码构建
+
+当前主要验证环境是 Windows 11、MSVC、CMake/Ninja、LLVM/Clang 23.1.5 和 MinGW-w64 `g++`。
+
+先准备 LLVM、MSVC 开发者环境和 Node.js，然后在仓库根目录执行：
+
+```powershell
+# 准备 zlib/zstd 静态库，一般只需执行一次
 pwsh scripts/build-deps.ps1
 
-# 2. 配置并编译（先进入 vcvs64 环境）
-cmake -S . -B build -G Ninja -DLLVM_ROOT=D:/llvm23/clang+llvm-23.1.5-x86_64-pc-windows-msvc
+# 配置项目；LLVM_ROOT 指向解压后的 LLVM/Clang 目录
+cmake -S . -B build -G Ninja `
+  -DLLVM_ROOT=D:/llvm23/clang+llvm-23.1.5-x86_64-pc-windows-msvc
+
 cmake --build build
 ```
 
-`scripts/build.bat` 是上面两步的封装（会先清空 `build/`）。产物为 `build/algocopy.exe`，
-同目录下的 `clang-resource/` 是随包复制的内建头文件目录，必须与可执行文件一起分发。
+也可以使用封装脚本：
 
-运行依赖：一个可用的 `g++`（用于 `g++ -dumpmachine` 自动探测目标三元组，默认 MinGW-W64）。
-也可用 `--target=` 显式指定，避免依赖 PATH。
+```bat
+scripts\build.bat
+```
+
+该脚本会重新创建 `build/`，使用前请确认其中没有需要保留的本地构建产物。构建完成后，CLI 位于 `build/algocopy.exe`，内建头位于 `build/clang-resource/`。
 
 ## CLI 用法
 
-```
+```text
 algocopy [options] <main.cpp>
 algocopy [options] --stdin
-
-  -I, --include <dir>    头文件搜索路径（可重复；支持 $HOME、${HOME}、%USERPROFILE%）
-  -D, --define <name>    裁剪条件编译时假定的宏（默认只加 ONLINE_JUDGE）
-  -U, --undef <name>     取消某个假定宏
-  --std=<ver>            c++17（默认）/ c++20 / c++23 / c++26，仅影响解析
-  --target=<triple>      目标三元组（默认用 g++ -dumpmachine 探测，
-                         ALGOCOPY_TARGET 环境变量优先）
-  -o, --output <file>    输出文件（默认 stdout）
-  --keep-conditions      保留 #if/#ifdef 原结构与全部代码（只做 include 拼接）
-  --no-default-defines   不再自动定义 ONLINE_JUDGE
-  --verify               展开后调用 g++ 做一次语法检查，失败则不写输出
-  --verify-cmd <cmd>     --verify 使用的编译器（默认 g++，
-                         或 ALGOCOPY_VERIFY_CMD）
-  --verify-isolated      不带任何 -I 再编译一次，验证展开结果自包含（可直接提交 OJ）
-  --stats-json           往 stderr 打一行 JSON：参与展开的文件、保留/裁掉的
-                         声明数、字节数（给编辑器与 CI 解析用）
-  --line-directives      在每个片段前插入 #line，展开后报错仍指回源文件与行号
-  --watch                监听主文件与所有参与展开的头文件，变化即重新展开
-                         （必须配合 -o）
-  --stdin                从标准输入读主文件
-  --stdin-name <path>    --stdin 时按该路径解析（相对 #include、诊断里的文件名）
-  --version              打印版本
-  -v, --verbose          打印统计（展开的用户文件数、保留/裁掉的声明数、字节数）
-  -h, --help             帮助
 ```
 
-失败时以非零退出码结束，stderr 输出带**绝对路径与行号**的诊断：
+长选项同时支持 `--name=value` 和 `--name value` 两种写法。
 
+### 输入、输出与搜索路径
+
+| 选项 | 作用 |
+| --- | --- |
+| `<main.cpp>` | 从主文件读取输入 |
+| `--stdin` | 从标准输入读取主文件 |
+| `--stdin-name <path>` | 指定 `--stdin` 的虚拟路径，用于相对 `#include` 和诊断 |
+| `-o, --output <file>` | 写入指定文件；省略时输出到 stdout |
+| `-I, --include <dir>` | 添加头文件搜索路径，可重复；支持 `$HOME`、`${HOME}` 和 `%USERPROFILE%` |
+
+### 解析与条件编译
+
+| 选项 | 作用 |
+| --- | --- |
+| `-D, --define <name>` | 添加裁剪条件编译使用的宏；默认已有 `ONLINE_JUDGE` |
+| `-U, --undef <name>` | 从假定宏集中取消一个宏 |
+| `--no-default-defines` | 不自动定义 `ONLINE_JUDGE` |
+| `--std=<ver>` | 使用 `c++17`、`c++20`、`c++23` 或 `c++26` 解析；也接受对应的 `gnu++` 写法 |
+| `--target=<triple>` | 指定目标三元组；优先级为命令行、`ALGOCOPY_TARGET`、`g++ -dumpmachine` |
+| `--keep-conditions` | 保留所有条件分支和声明，只做 include 拼接，不做 AST 裁剪 |
+
+### 校验、诊断与辅助输出
+
+| 选项 | 作用 |
+| --- | --- |
+| `--verify` | 展开后调用 `g++ -fsyntax-only` 检查；失败时不写输出。会转发相同的 `-std/-I/-D/-U` |
+| `--verify-cmd <cmd>` | 指定 `--verify` 使用的编译器；默认是 `g++`，也可由 `ALGOCOPY_VERIFY_CMD` 指定 |
+| `--verify-isolated` | 验证时只使用标准、默认 `ONLINE_JUDGE` 和必要的编译参数，不传 `-I`，用于检查输出是否自包含 |
+| `--line-directives` | 在片段前插入 `#line`，让展开后的编译错误指回源文件 |
+| `--stats-json` | 向 stderr 输出一行 JSON 统计，不污染 stdout |
+| `-v, --verbose` | 向 stderr 输出参与展开的文件数、保留/裁掉的声明数和字节数 |
+| `--watch` | 监听主文件及参与展开的头文件，变化后重新展开；必须配合 `-o` |
+| `--version` | 打印版本 |
+| `-h, --help` | 打印帮助 |
+
+### 一个常用的提交前命令
+
+```bash
+algocopy main.cpp \
+  -I include \
+  -D ONLINE_JUDGE \
+  --std=c++20 \
+  --verify-isolated \
+  --line-directives \
+  -o submit.cpp
 ```
+
+如果展开或验证失败，程序返回非零退出码，并在 stderr 给出带路径和行号的诊断；失败时不会留下半成品输出。例如：
+
+```text
 D:/work/a.cpp:1:10: error: 'nope.h' file not found
 D:/work/a.h:2:10: error: include cycle detected (unbounded expansion): a.h -> b.h -> a.h
   in file included from D:/work/a.cpp:1
 ```
 
-如果错误其实产生在标准库头内部（最常见的是模板实例化失败，比如 `emplace_back` 的参数与元素类型不匹配），诊断会先给出一条指向**你自己代码行**的行，并在括号里注明真正的系统头位置，随后附上触发的实例化说明；完整链条仍然保留在 stderr，插件只在通知里显示前两行。示例：
+## VS Code 插件
 
+插件调用与 CLI 相同的展开引擎，适合在编辑器中快速复制或生成提交文件。
+
+### 安装
+
+仓库根目录执行：
+
+```powershell
+pwsh -File scripts/package-vsix.ps1
+code --install-extension (Get-ChildItem .\dist\algocopy-*.vsix | Select-Object -First 1) --force
 ```
-E:/work/cpp/A.cpp:28:23: error: no matching function for call to 'construct_at' (in system header alloc_traits.h:716)
-E:/work/cpp/A.cpp:28:23: note: in instantiation of function template specialization 'std::vector<std::pair<int, int>>::emplace_back<int>' requested here
+
+Windows 也可以直接执行：
+
+```bat
+scripts\install-extension.bat
 ```
 
-## 展开规则
+macOS/Linux 或安装了 Bash 的环境可以执行：
 
-**硬约束**
+```bash
+bash scripts/install-extension.sh
+```
 
-- 标准库/编译器头文件（`isInSystemHeader`）不展开，其 `#include` 行原样保留，包括通过用户头文件间接引入的 `<format>` 等。
-- 用户头文件按标准化后的绝对路径去重；`#pragma once` 与头文件守卫在输出中不再出现。
-- 带守卫的循环包含合法（去重语义），不报错；无守卫的真环检测后报错并列出环上各文件的绝对路径。
-- 解析失败、头文件缺失、循环包含都终止并给出行号，绝不输出半成品。
-- 模板按“家族”整体判定：家族里任一成员被引用就整族保留（主模板 + 全部显式特化 + 偏特化），整族都没被引用就整族移除；`std::formatter<T>` 这类在用户代码里特化标准库模板的情况按特化本身保留。
+VSIX 内嵌了 `bin/algocopy.exe` 与 `bin/clang-resource/`，安装后执行一次 `Developer: Reload Window` 即可使用。不要把插件目录手工复制到 `%USERPROFILE%\.vscode\extensions\`，VS Code 可能会将其标记为废弃而不加载。
 
-**裁剪（默认开启）**
+### 常用操作
 
-- 未被引用的自由函数、常量初始化的全局/静态变量被移除；被引用的函数、变量、类、命名空间保留。
-- 类成员一律保留；模板家族（主模板 + 特化 + 偏特化）整体保留或整体移除。
-- 有副作用的全局对象、`extern "C"`、`[[maybe_unused]]`、`__attribute__((constructor))`、用户定义的 `std::formatter<T>` 等间接使用场景保留。
-- 命名空间按成员递归裁剪；`using namespace` 不会导致整个命名空间被整体保留。
-- 宏：只保留在最终文本中仍被引用（含被保留宏体引用）的 `#define`，保持原有顺序与续行原文；`#undef` 跟随其定义。
-- 条件编译：按假定宏集（默认只有 `ONLINE_JUDGE`，不继承本地 `DEBUG` 等宏）求值，只保留被启用的分支并去掉 `#if/#elif/#else/#endif` 指令本身——函数体内部同样如此（未启用分支里的调试打印不会残留）。
-- 平台宏警告：如果某个条件依赖编译器/平台预置的宏（`__linux__`、`_WIN32`、`__cplusplus` 等，既不是你的源码 `#define`，也不是 `-D/-U` 给的），会在 stderr 输出带文件行号的 warning，提示该判断在 OJ 上可能取另一支；此时用 `-D/-U` 对齐宏集，或改用 `--keep-conditions` 完全保留条件结构。
-- 头文件内的标准库 `#include`（例如用户头里的 `<format>`、`<string>`）跟随该头一起保留，并按绝对路径去重。
+- `Ctrl+Shift+C`（macOS：`Cmd+Shift+C`）：展开当前 C++ 文件并复制到剪贴板；
+- `Ctrl+Alt+C`（macOS：`Cmd+Alt+C`）：备用快捷键；
+- 命令面板：`AlgoCopy: 展开当前文件并复制`；
+- 命令面板或编辑器右键：`AlgoCopy: 展开当前文件并写入同目录 .algocopy.cpp`；
+- `AlgoCopy: 显示输出`：打开完整诊断面板。
+
+插件只处理磁盘上的 `.cpp`/`.c` 文件。展开前默认保存当前文件；成功后状态栏显示行数和字符数，失败时不会复制半成品，并会在通知和 `AlgoCopy` 输出面板中保留诊断。
+
+### 设置
+
+常用设置包括 `algocopy.includePaths`、`algocopy.defines`、`algocopy.std`、`algocopy.target`、`algocopy.keepConditions`、`algocopy.verify` 与 `algocopy.executablePath`。可在 `.vscode/settings.json` 中配置：
+
+```json
+{
+  "algocopy.includePaths": [
+    "${workspaceFolder}/include",
+    "D:/libs/acl"
+  ],
+  "algocopy.defines": ["ONLINE_JUDGE"],
+  "algocopy.std": "c++20"
+}
+```
+
+完整的设置项、默认值和取值说明见 [`extensions/vscode/README.md`](extensions/vscode/README.md)。
+
+插件查找 CLI 的顺序是：`algocopy.executablePath` → `ALGOCOPY_EXE` → 插件内嵌的 `bin/algocopy.exe` → 工作区 `build/algocopy.exe` → `PATH`。
+
+## 核心行为
+
+### 默认展开模式
+
+1. 按预处理包含顺序内联用户头文件，标准库/编译器头只保留原始 `#include`；
+2. 按标准化绝对路径去重，处理头文件守卫和 `#pragma once`；
+3. 从 `main`、有副作用的全局对象和其他语义根出发，沿 Clang AST 引用关系保留需要的声明；
+4. 未使用的自由函数、变量、类型、命名空间成员和宏会被裁剪；类成员和模板家族按保守规则处理；
+5. 按假定宏集求值条件编译，默认只定义 `ONLINE_JUDGE`；
+6. 输出保持源文件中的相对顺序、必要的宏和用户 pragma，并以单个换行结尾。
+
+标准库头不会展开。用户头文件中的 `<format>`、`<string>` 等系统头会随 include 行保留并按解析路径去重。
+
+### `--keep-conditions` 模式
+
+当 OJ 的宏环境无法确定时，可以使用：
+
+```bash
+algocopy main.cpp -I include --keep-conditions -o expanded.cpp
+```
+
+这个模式保留所有 `#if/#ifdef/#else/#endif`、声明和宏，只按包含顺序拼接文件，不做 AST 裁剪。需要多套宏集时，可以分别运行默认模式：
+
+```bash
+algocopy main.cpp -D ONLINE_JUDGE -o oj.cpp
+algocopy main.cpp -D LOCAL -D DEBUG -o local.cpp
+```
+
+### 错误与输出保证
+
+- 找不到头文件、解析失败、无界循环包含都会终止运行并报告源文件与行号；
+- `--verify` 失败时不会写入输出；
+- `--verify-isolated` 适合在提交前检查是否残留用户头文件依赖；
+- 平台宏（例如 `__linux__`、`_WIN32`、`__cplusplus`）可能触发 warning，因为解析目标与 OJ 平台不一定相同；可以用 `-D/-U` 对齐，或使用 `--keep-conditions`。
+
+更多裁剪规则、声明范围和失败模式见 [`FEATURES.md`](FEATURES.md)。
 
 ## 预编译头缓存
 
-主文件开头连续的 `#include <...>`（空行与前导注释不算断开，遇到别的语句或 `#define` 就停止）会被当作前缀，在**后台子进程**里预编译成 PCH；下次同配置运行时用 `-include-pch` 加载，省掉重新解析 `<bits/stdc++.h>` 这一大块开销（实测 2.1s → 0.9s，工具自身的图分析与渲染只占 ~45ms）。
+AlgoCopy 会把主文件开头连续的系统头 include 前缀在后台构建为 PCH，减少重复解析 `<bits/stdc++.h>` 等大块系统头的时间。PCH 只影响速度，不改变展开结果。
 
-- 缓存目录：`%LOCALAPPDATA%\AlgoCopy\pch`（无 `LOCALAPPDATA` 时退到临时目录），文件名是 16 位十六进制 key，默认保留最近 6 条（每条约 18MB，共约 110MB）。留得太少会让不同的语言标准、`-D` 组合和项目前缀互相淘汰，每次切换都退回冷解析。
-- key 包含 clang 完整版本、缓存格式版本、目标三元组、`-std`、`-D/-U`、`-I` 顺序、resource-dir、前缀文本本身，以及工作目录与 `CPATH`/`CPLUS_INCLUDE_PATH`/`C_INCLUDE_PATH`，所以 `A.cpp` 建好的 PCH `B.cpp` 可以复用，配置或头文件搜索环境一变就自动重建。
-- 前缀只收纳**系统头**。如果你用 `-I` 把某个目录加进搜索路径，又用 `#include <name.h>` 引入其中的头，那个头虽然写法上是尖括号，内容却仍属于"要内联展开"的用户代码。这类前缀会被**整体放弃**（即使它后面还跟着 `<bits/stdc++.h>` 也一样，此时这次运行没有加速），同 key 留下 `.fail` 记录说明原因，照常走无缓存路径。原因是 PCH 会把头里的声明固化进 AST，预处理器不再重放那些文件，展开结果会静默缺掉函数与宏。
-- PCH 只是加速层：损坏或版本不匹配会被检测到，删除后按无缓存重跑一次，输出与冷跑**逐字节相同**（回归用例覆盖）。
-- 首次运行会多花一点时间在后台编译，本次输出不受影响。
-- 用 `ALGOCOPY_PCH_DIR` 可以把缓存指到别处（回归测试借此为每个用例隔离缓存，避免顶掉你自己那份）。
+- Windows 默认目录：`%LOCALAPPDATA%\AlgoCopy\pch`；没有 `LOCALAPPDATA` 时使用临时目录；
+- 默认保留最近 6 条，每条约 18 MB，可由 `ALGOCOPY_PCH_KEEP` 调整为 1–64；
+- 缓存 key 包含 Clang 版本、目标三元组、标准、宏、搜索路径、resource-dir、前缀文本、工作目录和相关环境变量；
+- `-I` 引入的用户头即使使用尖括号写法，也不会进入可用 PCH；该次运行会留下 `.fail` 并走无缓存路径，避免把用户声明固化进 AST；
+- 设置 `ALGOCOPY_NO_PCH=1` 可以禁用缓存，设置 `ALGOCOPY_PCH_DIR` 可以隔离缓存目录。
 
-## 测试
+## 测试与打包
 
-```
-node tests/run_tests.mjs        # 62 个用例 + 4 条 PCH 专项 + 1 条 --verify-isolated 检查
-node extensions/vscode/test/smoke.cjs
-node extensions/vscode/test/activation.cjs   # 扩展激活 e2e（vscode 桩 + 真实 CLI）
-./build/algocopy_text_tests.exe              # 纯文本工具单测（也可 ctest --test-dir build）
-```
-
-三阶段验证对每个用例断言：`①` 原始多文件代码可编译运行；`②` 展开后的单文件在**相同编译选项**下可编译运行；`③` 同一输入产生完全相同的输出。任一阶段失败即判为工具 bug。
-用例覆盖：基本展开、模板、`std::formatter` 特化、副作用全局对象、`extern "C"`、`[[maybe_unused]]`、守卫/`#pragma once` 去重、
-多路径包含同一头文件、宏依赖顺序、条件编译（含函数体内）、嵌套命名空间、`using namespace`、无守卫循环包含（负例）、
-守卫循环包含、`<bits/stdc++.h>` 压力用例、用户头间接引入 `<format>`/`<string>`、空元组 CTAD 与依赖名、
-`std::ranges` 命名空间别名、未被使用的库模板特化、多声明符与宏生成声明、concept 与推导指引、ADL 自由运算符、
-`#pragma GCC optimize/target`、C++26 包索引、`--verify` 自校验、
-未被引用的类型定义随引用图一起被裁、匿名 `struct`/`union`/`enum` 的 `typedef` 只输出一遍、
-`--line-directives` 的 `#line` 行号、`--stats-json` 的统计输出、`--watch` 缺少 `-o` 的负例、
-`--watch` 真的能读到改过的头文件（子进程实测）、`--verify` 会转发用户的 `-D`、
-`--watch` 下把有守卫的头改成无守卫后重复包含判定跟着更新、`--verify` 会转发用户的 `-I`、
-`--verify` 会转发用户的 `-U`、`-I`/`-D` 写成「选项 + 空格 + 值」的分离式时同样会被转发。
-
-## 打包
-
-```bat
-scripts\build.bat                     :: 先构建
-pwsh -File scripts\package.ps1        :: 产出 dist\algocopy-0.1.0-win64.zip
-```
-
-压缩包内容：`algocopy.exe`、`clang-resource/`（clang 内置头，缺失会导致 `float.h` 找不到）、`vscode-algocopy-0.1.0.vsix`（插件安装包，内嵌 CLI）、`README.md`、`FEATURES.md`、`docs/`，以及许可证与归属材料 `LICENSE`、`THIRD-PARTY-NOTICES.txt` 和 `third_party/licenses/`（LLVM/Clang、zlib、zstd 的许可证正文）。VSIX 内的 `extension/` 目录下也带有同样的许可证材料。
-
-插件单独打包成 VSIX（内嵌 `algocopy.exe` 与 `clang-resource/`，装完即用）：
-
-```bat
-pwsh -File scripts\package-vsix.ps1         :: 产出 dist\algocopy-0.1.0.vsix（约 23MB）
-```
-
-改完代码后必须重新打包并覆盖安装，否则插件仍在跑旧包里内嵌的 CLI：
-
-```bat
-code --install-extension .\dist\algocopy-0.1.0.vsix --force
-```
-
-## 已知边界
-
-- 采用语法级（AST 引用）分析而非完整语义分析：仅通过重载决议选中、或仅靠 ADL 找到的函数可能被误判为未使用。模板家族整体保留、类成员一律保留等保守策略降低了误删概率。
-- 条件编译按单一假定宏集求值；需要多套宏时请分别展开或用 `--keep-conditions`。平台宏不匹配的情况会以 warning 提示，但不会自动回退。
-- `--keep-conditions` 是纯文本拼接模式：不做裁剪，因此输出会包含所有分支与未使用代码。
-- `--verify` 会把 `-I` 一并传给编译器，所以只能证明「能和本地头一起编译」，证明不了自包含；想确认展开结果能独立提交到 OJ，用 `--verify-isolated`（不带任何 `-I`，残留的用户头 include 会直接失败）。
-- 标准库 include 行按解析到的绝对路径去重，并且**已经进入过 TU 的头文件**（其包含守卫已定义）不再重复输出：`#include <bits/stdc++.h>` 之后再写 `#include <cstddef>`、`#include <type_traits>`，这些行会消失，内容已经在 bits 里。`<cassert>`/`<assert.h>` 例外（配合 `#undef NDEBUG` 重新包含是有意义的）。
-- 不实现 P2（类成员裁剪、把平台/编译器宏纳入裁剪判定）；类成员一律保留。
-- 非 ASCII（含中文）路径：工具本身支持——命令行按 UTF-16 取回后再转 UTF-8，文件读写走宽字符路径。但 **MinGW 的 ld 无法在中文路径下创建输出文件**（ld.exe: cannot open output file ...: No such file or directory），所以用 g++ 编译时 -o 目标请放在纯 ASCII 目录；这是工具链限制，与展开无关。
-- 仅在 Windows 11 + MSVC 2022 + LLVM 23.1.5 上实测通过。代码里平台相关部分都有分支（`_popen`/`popen` 等），CMake 也为非 MSVC 准备了 `-fno-rtti -fno-exceptions` 分支，但 Linux/macOS 构建尚未验证；`third_party/dist` 下的 zlib/zstd 是 Windows 静态库，其他平台需要用系统库替换（`-DZLIB_LIB=`/`-DZSTD_LIB=`）。
-
-## VS Code 插件安装
+### 测试
 
 ```bash
-bash scripts/install-extension.sh      # Windows 也可用 scripts\install-extension.bat
+node tests/run_tests.mjs
+node extensions/vscode/test/smoke.cjs
+node extensions/vscode/test/activation.cjs
 ```
 
-这两个脚本会生成 VSIX 并调用 `code --install-extension dist\algocopy-0.1.0.vsix --force`，然后重载窗口（`Developer: Reload Window`）即可使用。
+纯文本工具单测：
 
-> 不要把插件目录手工复制进 `%USERPROFILE%\.vscode\extensions\`：VS Code 会把这种未注册的目录写进 `.obsolete`，扩展宿主不会加载它（表现为命令面板里搜不到 AlgoCopy、快捷键无反应）。必须走 `code --install-extension`。
+```powershell
+.\build\algocopy_text_tests.exe
+# 或：ctest --test-dir build
+```
 
-插件查找可执行文件的顺序：`algocopy.executablePath` 设置 → `ALGOCOPY_EXE` 环境变量 → 安装目录内嵌的 `bin/algocopy.exe` → 工作区 `build/algocopy.exe` → `PATH`。失败时通知里会列出所有尝试过的路径。
+回归脚本会分别检查原始多文件程序、展开后的单文件和两者的运行结果；同时覆盖模板、宏、条件编译、循环包含、命名空间裁剪、ADL 运算符、`--verify`、`--watch`、PCH 等场景。
+
+### 打包 CLI 与 VS Code 插件
+
+```powershell
+# 先完成构建
+scripts\build.bat
+
+# 生成包含 CLI、资源头、VSIX、文档和许可证的 Windows ZIP
+pwsh -File scripts/package.ps1
+
+# 只生成 VSIX
+pwsh -File scripts/package-vsix.ps1
+```
+
+产物默认位于：
+
+- `dist/algocopy-<版本>-win64.zip`；
+- `dist/algocopy-<版本>.vsix`。
+
+版本号只在仓库根的 `version.txt` 维护一处，CMake、打包脚本和安装脚本都读取它。打包前会执行 `scripts/check-version.ps1`，若 `version.txt` 与 `extensions/vscode/package.json` 的版本不一致则直接报错退出。
+
+修改 CLI 后必须重新打包并覆盖安装 VSIX，否则 VS Code 仍可能运行安装包中旧的 CLI 副本。
 
 ## 环境变量
 
 | 变量 | 作用 |
 | --- | --- |
-| `ALGOCOPY_TARGET` | 覆盖自动探测的目标三元组（默认 `g++ -dumpmachine`，MinGW 结果会规范化为 `*-w64-windows-gnu`） |
-| `ALGOCOPY_EXE` | VS Code 插件使用的可执行文件路径（仅次于 `algocopy.executablePath` 设置） |
-| `ALGOCOPY_NO_PCH` | 非空则禁用预编译头缓存（排查解析类问题或测量冷启动时用） |
-| `ALGOCOPY_PCH_DIR` | 覆盖 PCH 缓存目录（回归测试用它隔离每个用例的缓存） |
-| `ALGOCOPY_PCH_KEEP` | PCH 缓存保留条数，默认 6，取值 1–64（非整数或超出范围时按默认 6 处理）；每条约 18MB |
-| `LLVM_ROOT` | 构建时未传 `-DLLVM_ROOT` 时的默认 LLVM 目录 |
+| `ALGOCOPY_TARGET` | 覆盖目标三元组自动探测 |
+| `ALGOCOPY_EXE` | VS Code 插件使用的 CLI 路径 |
+| `ALGOCOPY_VERIFY_CMD` | `--verify` 使用的编译器 |
+| `ALGOCOPY_NO_PCH` | 非空时禁用 PCH 缓存 |
+| `ALGOCOPY_PCH_DIR` | 覆盖 PCH 缓存目录 |
+| `ALGOCOPY_PCH_KEEP` | PCH 缓存保留条数，范围 1–64；非法值按默认 6 处理 |
+| `LLVM_ROOT` | 未通过 `-DLLVM_ROOT` 配置时使用的 LLVM 目录 |
 
-[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
+## 已知边界
+
+- 引用分析停在语法级，不是完整的重载决议和模板实例化分析；函数指针、虚函数派发或部分模板依赖名间接调用仍可能无法从 AST 引用图中直接看到；
+- 模板家族整体保留、类成员整体保留等保守策略用于降低误删风险，但不会替代目标编译器验证；
+- 内置 Clang 与目标 GCC 的接受度可能不同，排查时应分别检查原文件能否被 Clang 解析、展开文件能否被目标编译器构建；
+- `--keep-conditions` 不做裁剪；`--verify` 因为会传入 `-I`，不能证明输出完全自包含，提交前请使用 `--verify-isolated`；
+- 工具支持非 ASCII 路径，但 MinGW 的 `ld` 可能无法在中文路径下创建输出文件，编译产物建议放在纯 ASCII 目录；
+- 当前主要在 Windows 11、MSVC 2022 和 LLVM/Clang 23.1.5 上验证，Linux/macOS 构建尚无完整实测记录。
+
+## 项目结构与文档
+
+| 路径 | 内容 |
+| --- | --- |
+| `src/driver/` | CLI 参数、文件与 stdin/stdout、ClangTool、诊断和 PCH |
+| `src/preproc/` | include、宏、条件区间、头文件守卫和包含环记录 |
+| `src/graph/`、`src/analysis/` | AST 引用图、可达性和模板家族判定 |
+| `src/render/` | 预处理顺序、声明、宏和输出组装 |
+| `src/vfs/`、`src/util/` | 文件系统适配、路径和纯文本工具 |
+| `extensions/vscode/` | VS Code 命令、设置、CLI 调用和反馈 |
+| `tests/` | 回归用例、PCH 专项和纯文本单测 |
+
+进一步阅读：
+
+- [`FEATURES.md`](FEATURES.md)：展开与裁剪规则、输出形态和失败模式；
+- [`prompt.md`](prompt.md)：需求、硬约束和验收标准；
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)：模块划分、引用图、渲染和 PCH 细节；
+- [`extensions/vscode/README.md`](extensions/vscode/README.md)：插件的完整安装、配置和行为说明。
+
+## 许可证
+
+AlgoCopy 以 MIT 许可证发布。LLVM/Clang、zlib、zstd 等第三方组件的许可证和归属信息见 [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) 与 [`third_party/licenses/`](third_party/licenses/)。
