@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">AlgoCopy 标志</title>
+  <desc id="desc">三路代码汇成一条可提交的单文件输出。</desc>
+  <rect width="128" height="128" rx="30" fill="#102A36"/>
+  <path d="M29 38h21c10 0 13 7 20 15l8 8" fill="none" stroke="#36D6B0" stroke-linecap="round" stroke-linejoin="round" stroke-width="8"/>
+  <path d="M29 64h49" fill="none" stroke="#36D6B0" stroke-linecap="round" stroke-width="8"/>
+  <path d="M29 90h21c10 0 13-7 20-15l8-8" fill="none" stroke="#36D6B0" stroke-linecap="round" stroke-linejoin="round" stroke-width="8"/>
+  <circle cx="80" cy="64" r="7" fill="#F4B860"/>
+  <path d="M87 64h15" fill="none" stroke="#F5F4EC" stroke-linecap="round" stroke-width="8"/>
+  <path d="m98 54 11 10-11 10" fill="none" stroke="#F5F4EC" stroke-linecap="round" stroke-linejoin="round" stroke-width="7"/>
+</svg>
