@@ -6,7 +6,21 @@ Marketplace 上发布的 VSIX 目前内嵌的是 **Windows 版 CLI**：`bin/algo
 
 解决方式：在 Linux 上**本地构建一份原生 CLI**，然后让插件用它。插件已做以下改进：在 POSIX 上不再回退到 `.exe`，spawn 前自动补可执行位（`chmod +x`），并在缺原生 CLI 时给出明确提示。
 
-## 一、构建原生 CLI
+## 直接下载 CI 产出的 linux-x64 VSIX（推荐，免本地构建）
+
+仓库的 GitHub Actions 任务 `package-linux-vsix` 会构建 Linux 原生 CLI 并打包成平台专用 VSIX，已附加到 Release：
+
+- 下载：<https://github.com/ame-code/AlgoCopy/releases/tag/v0.1.2> 里的 `algocopy-0.1.2-linux-x64.vsix`
+- 安装（与已装版本相同，需 `--force`；或先在 VS Code 里卸载旧的 `reed.algocopy`）：
+  ```bash
+  code --install-extension algocopy-0.1.2-linux-x64.vsix --force
+  ```
+- 该 VSIX 已内置 Linux 原生 `bin/algocopy` 与 `bin/clang-resource/`，装好即可用，无需本地构建。
+- 仍需把 `algocopy.includePaths` 改成 Linux 路径（见下）。
+
+> 需要重新产出时：仓库 Actions → `package-linux-vsix` → Run workflow（可填 `release_tag` 把新包直接附加到对应 Release）。
+
+## 一、构建原生 CLI（可选，自行编译）
 
 Debian 13 / Ubuntu 先装依赖：
 
