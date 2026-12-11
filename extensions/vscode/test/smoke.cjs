@@ -70,6 +70,11 @@ assert.strictEqual(lib.resolveExecutable({ workspaceRoots: base.workspaceRoots, 
 const missing = lib.resolveExecutable({ env: {}, platform: 'win32' });
 assert.strictEqual(missing.executable, 'algocopy.exe');
 assert.ok(missing.tried.some((t) => t.includes('PATH')), 'the PATH fallback must be reported: ' + missing.tried.join('; '));
+
+// POSIX 上不得回退到 Windows 的 algocopy.exe（会在 spawn 时 EACCES）。
+const linuxRes = lib.resolveExecutable({ ...base, platform: 'linux' });
+assert.strictEqual(linuxRes.executable, 'algocopy', 'POSIX must not fall back to the bundled .exe');
+assert.ok(linuxRes.tried.some((t) => t.includes('Windows 版')), 'must note the Windows-only bundle: ' + linuxRes.tried.join('; '));
 fs.rmSync(tmpRoot, { recursive: true, force: true });
 
 const options = { executable: exe, std: 'c++17', includePaths: [caseDir], defines: ['ONLINE_JUDGE'], cwd: caseDir };

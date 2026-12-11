@@ -181,6 +181,8 @@ bash scripts/install-extension.sh
 
 VSIX 内嵌了 `bin/algocopy.exe` 与 `bin/clang-resource/`，安装后执行一次 `Developer: Reload Window` 即可使用。不要把插件目录手工复制到 `%USERPROFILE%\.vscode\extensions\`，VS Code 可能会将其标记为废弃而不加载。
 
+> **Linux/macOS**：当前 Marketplace 上的 VSIX 内嵌的是 **Windows 版** `algocopy.exe`，在 Linux/macOS 上无法运行（会报 `spawn ... EACCES`）。请按 [`docs/LINUX.md`](docs/LINUX.md) 在本机构建原生 CLI 并在 `algocopy.executablePath` 指定（或放到工作区 `build/algocopy`）。
+
 ### 常用操作
 
 - `Ctrl+Shift+C`（macOS：`Cmd+Shift+C`）：展开当前 C++ 文件并复制到剪贴板；

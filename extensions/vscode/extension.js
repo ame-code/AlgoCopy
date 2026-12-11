@@ -128,7 +128,7 @@ async function runExpandFlow(mode) {
     output.show(true);
     vscode.window.showErrorMessage(
       'AlgoCopy：无法运行展开工具（' + reason + '）。已尝试：' + resolved.tried.join('; ') +
-      '。可在设置 algocopy.executablePath 中指定路径。');
+      '。可在设置 algocopy.executablePath 中指定本机可用的 algocopy（Windows：algocopy.exe；Linux/macOS：algocopy）。当前平台：' + process.platform + '。');
   }
 }
 

@@ -107,7 +107,9 @@ function resolveExecutable(options) {
   const opts = options || {};
   const env = opts.env || process.env;
   const platform = opts.platform || process.platform;
-  const names = platform === 'win32' ? ['algocopy.exe', 'algocopy'] : ['algocopy', 'algocopy.exe'];
+  // Windows 版是 algocopy.exe（PE）；POSIX 上必须是原生的 algocopy。
+  // 不能在 Linux/macOS 上回退到 algocopy.exe——那是 Windows 程序，spawn 会 EACCES/ENOEXEC。
+  const names = platform === 'win32' ? ['algocopy.exe', 'algocopy'] : ['algocopy'];
   const vars = { workspaceFolder: opts.workspaceRoot || '', workspaceRoot: opts.workspaceRoot || '' };
   const tried = [];
   if (opts.configured) {
@@ -125,6 +127,10 @@ function resolveExecutable(options) {
       const bundled = path.join(opts.extensionPath, 'bin', name);
       tried.push(bundled);
       if (fs.existsSync(bundled)) return { executable: bundled, tried };
+    }
+    if (platform !== 'win32') {
+      const winBundled = path.join(opts.extensionPath, 'bin', 'algocopy.exe');
+      if (fs.existsSync(winBundled)) tried.push(winBundled + '（Windows 版，无法在 ' + platform + ' 运行）');
     }
   }
   for (const root of opts.workspaceRoots || (opts.workspaceRoot ? [opts.workspaceRoot] : [])) {
@@ -163,6 +169,19 @@ function buildArgs(file, options) {
 function runExpand(file, options) {
   return new Promise((resolve, reject) => {
     const exe = options.executable;
+    // POSIX 上不能运行 Windows 的 .exe（PE）。给出可操作的报错，而不是裸 EACCES。
+    if (process.platform !== 'win32' && /\.exe$/i.test(exe)) {
+      reject(new Error('当前是 Windows 版 algocopy.exe，无法在 ' + process.platform +
+        ' 上运行；请构建/安装 Linux 版 algocopy，并在 algocopy.executablePath 指向它'));
+      return;
+    }
+    // VSIX 从 Windows 打包会丢失可执行位；POSIX 下 spawn 前补上 +x。
+    if (process.platform !== 'win32') {
+      try {
+        const st = fs.statSync(exe);
+        if ((st.mode & 0o111) === 0) fs.chmodSync(exe, st.mode | 0o755);
+      } catch (_) { /* 不存在时交给 spawn 报错 */ }
+    }
     const args = buildArgs(file, options);
     const child = spawn(exe, args, { cwd: options.cwd || path.dirname(file), windowsHide: true });
     let stdout = '';
