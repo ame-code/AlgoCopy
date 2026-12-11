@@ -75,6 +75,7 @@ $manifest = @"
     <Description xml:space="preserve">Expand local headers into a single submit-ready C++ file.</Description>
     <Tags>cpp,competitive-programming</Tags>
     <Icon>extension/icon.png</Icon>
+    <GalleryFlags>Public</GalleryFlags>
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="^1.85.0" />
     </Properties>

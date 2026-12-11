@@ -1,5 +1,9 @@
 # Change Log
 
+## 0.1.2
+
+- 修复在 Marketplace 上仍为“未公开”：手工构建的 vsix 内 `extension.vsixmanifest` 缺少 `<GalleryFlags>Public</GalleryFlags>`，导致 `vsce publish --packagePath` 上传后服务器按未公开处理。补回该标记并重新发布。
+
 ## 0.1.1
 
 - 重新发布到 VS Code Marketplace（此前 0.1.0 为 Unpublished 状态）；无功能改动。
