@@ -1,6 +1,6 @@
 # AlgoCopy
 
-![AlgoCopy Logo](docs/algocopy-mark.svg)
+<p align="center"><img src="docs/algocopy-mark.svg" alt="AlgoCopy Logo" width="160" height="160"></p>
 
 > 将依赖本地头文件的多文件 C++ 题解，展开成可以直接提交到 OJ 的单文件代码。
 

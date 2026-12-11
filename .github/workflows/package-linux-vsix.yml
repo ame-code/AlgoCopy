@@ -32,7 +32,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Install build deps
         run: |
@@ -85,8 +85,7 @@ jobs:
           # 原生 CLI + 内建头（CLI 要求 clang-resource 与自身同目录）
           cp build/algocopy "$stage/bin/algocopy"
           cp -r build/clang-resource "$stage/bin/clang-resource"
-          # 许可证与第三方归属
-          cp LICENSE "$stage/LICENSE"
+          # 许可证与第三方归属（extensions/vscode 已自带 LICENSE.txt，勿再拷 LICENSE 以免重复）
           cp THIRD-PARTY-NOTICES.txt "$stage/"
           if [ -d third_party/licenses ]; then
             mkdir -p "$stage/third_party/licenses"
