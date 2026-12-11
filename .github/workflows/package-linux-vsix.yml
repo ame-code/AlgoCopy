@@ -8,6 +8,9 @@
 name: package-linux-vsix
 
 on:
+  # 发布 Release 时自动构建并把 linux-x64 VSIX 附加到该 Release（只打包，不发布到 Marketplace）。
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -28,6 +31,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            T="${{ github.event.release.tag_name }}"
+          else
+            T="${{ inputs.release_tag }}"
+          fi
+          echo "tag=$T" >> "$GITHUB_OUTPUT"
+          echo "release tag: $T"
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -113,12 +128,12 @@ jobs:
           path: ${{ steps.pkg.outputs.vsix }}
           if-no-files-found: error
 
-      - name: Attach to release (optional)
-        if: ${{ inputs.release_tag != '' }}
+      - name: Attach to release
+        if: ${{ steps.tag.outputs.tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          gh release upload "${{ inputs.release_tag }}" "${{ steps.pkg.outputs.vsix }}" --clobber --repo "$GITHUB_REPOSITORY"
-          echo "已附加到 Release ${{ inputs.release_tag }}"
+          gh release upload "${{ steps.tag.outputs.tag }}" "${{ steps.pkg.outputs.vsix }}" --clobber --repo "$GITHUB_REPOSITORY"
+          echo "已附加到 Release ${{ steps.tag.outputs.tag }}"
