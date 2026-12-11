@@ -294,7 +294,7 @@ pwsh -File scripts/package-vsix.ps1
 - `dist/algocopy-<版本>-win64.zip`；
 - `dist/algocopy-<版本>.vsix`。
 
-要发布到 VS Code Marketplace（发布者 `reed`）时，见 [`docs/PUBLISHING.md`](docs/PUBLISHING.md)：其中说明了 `vsce publish`/Trusted Publishing 流程、为什么不能靠 vsixmanifest 的 `GalleryFlags` 控制可见性，以及必须升版本号重新发布。
+要发布到 VS Code Marketplace（发布者 `reed`）时，见 [`docs/PUBLISHING.md`](docs/PUBLISHING.md)：其中说明了 `vsce publish`/Trusted Publishing 流程、手工 vsix 必须写 `GalleryFlags=Public`（否则会被当作未公开），以及升版本号重新发布的步骤。
 
 版本号只在仓库根的 `version.txt` 维护一处，CMake、打包脚本和安装脚本都读取它。打包前会执行 `scripts/check-version.ps1`，若 `version.txt` 与 `extensions/vscode/package.json` 的版本不一致则直接报错退出。
 

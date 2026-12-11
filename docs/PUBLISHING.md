@@ -5,16 +5,14 @@
 ## 现状与背景
 
 - 发布者 ID 是 `reed`：Marketplace 上 `reed` 页面存在，而 `algocopy`、`ame-code` 都不存在。`extensions/vscode/package.json` 的 `publisher` 必须是 `reed`。
-- `reed.algocopy` 的 `0.1.0` **曾经发布过，但当前是 Unpublished（未公开/已下架）状态**，所以商城搜索不到、VS Code 里也装不了：
-  - 匿名请求 `.../publishers/reed/vsextensions/algocopy/0.1.0/vspackage` 返回 **403 AccessDenied**（`Token /reed/algocopy`），换 `9.9.9` 返回 404（说明 0.1.0 版是登记过的、只是不允许匿名下载）。
-  - 对照已公开扩展 `ms-python.python`，同接口返回 200 `application/vsix`。
-- 官方文档：Unpublish 后扩展在 Marketplace 和 VS Code 中都不可下载（[Publishing Extensions](https://code.visualstudio.com/api/working-with-extensions/publishing-extension)）。
-- 因此"没公开"= 商城中的可用性状态是 **Unpublished**，而不是缺一个"公开开关"。恢复公开需要重新发布一个**新版本**。
+- 历史问题（0.1.0 / 0.1.1）：扩展条目存在于 Marketplace，但匿名访问返回 **403 AccessDenied**（`Token /reed/algocopy`）、`vsce show` 查不到、VS Code 搜不到，等同于“未公开”。对照已公开扩展 `ms-python.python`，同接口返回 200。
+- **根因**：本项目用 `scripts/package-vsix.ps1` 手工拼 vsix，再用 `vsce publish --packagePath` 原样上传。服务器读取 `extension.vsixmanifest` 里的 `<GalleryFlags>` 决定公开状态；缺少 `<GalleryFlags>Public</GalleryFlags>` 时会被当成未公开处理（即便同时 publish 了新版本）。
+- **修复**：在 vsixmanifest 的 `<Metadata>` 中写入 `<GalleryFlags>Public</GalleryFlags>` 后发布新版本即公开。0.1.2 起已修复：`vsce show reed.algocopy` 正常，匿名 `latest/vspackage` 返回 200，flags 为 `validated, public`。
 
-## 为什么不要再用 `GalleryFlags`
+## vsixmanifest 必须包含 `GalleryFlags=Public`
 
-- 在手工拼的 `extension.vsixmanifest` 里写 `<GalleryFlags>Public</GalleryFlags>` **不会**改变商城可见性；可见性由服务端在发布/下架时决定，本地 manifest 字段不会被当作公开开关。
-- `scripts/package-vsix.ps1` 生成的手写 vsix 只适合 **GitHub Release 分发/本地安装**，不要再往里塞可见性字段。本仓库已移除该无效字段，`Publisher` 也已改成 `reed`。
+- 走 `vsce publish --packagePath` 时，vsce 原样上传指定 vsix，服务器按其中的 `<GalleryFlags>` 设定公开状态；`package-vsix.ps1` 必须写 `<GalleryFlags>Public</GalleryFlags>`，否则扩展会一直“未公开”。
+- 若改用 `vsce package` 从扩展目录打包，vsce 会自动写 `Public`，无需手写。
 
 ## 一次性配置：Trusted Publishing（推荐，替代 PAT）
 
