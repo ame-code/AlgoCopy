@@ -1,0 +1,125 @@
+# 构建 Linux 原生 CLI 并打包成平台专用 VSIX（linux-x64），供 Linux/macOS 用户安装。
+#
+# 说明：
+# - 只“打包”，不发布到 Marketplace（发布由 publish-marketplace.yml 负责，且需显式升版本）。
+# - 手动触发（workflow_dispatch）。可选填 release_tag（如 v0.1.2），成功后把
+#   algocopy-<version>-linux-x64.vsix 附加到该 GitHub Release；不填则只上传到 Actions 产物。
+# - 构建方式复刻 build.yml 的 linux job（官方 LLVM 23.1.5 预编译包 + 系统 zlib/zstd）。
+name: package-linux-vsix
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "可选：把生成的 linux-x64 VSIX 附加到该 Release（例如 v0.1.2）；留空则仅作为 Actions 产物上传"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  LLVM_VERSION: 23.1.5
+  LLVM_ASSET: LLVM-23.1.5-Linux-X64.tar.xz
+
+jobs:
+  package-linux:
+    name: build CLI and package linux-x64 vsix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build zlib1g-dev libzstd-dev curl xz-utils
+
+      - name: Cache LLVM
+        id: llvm-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/llvm
+          key: llvm-${{ env.LLVM_VERSION }}-linux-x64
+
+      - name: Download LLVM
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        run: |
+          url="https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/${LLVM_ASSET}"
+          echo "downloading $url"
+          curl -fL --retry 3 -o "${{ runner.temp }}/llvm.tar.xz" "$url"
+          mkdir -p "${{ runner.temp }}/llvm"
+          tar -xf "${{ runner.temp }}/llvm.tar.xz" -C "${{ runner.temp }}/llvm" --strip-components=1
+          rm -f "${{ runner.temp }}/llvm.tar.xz"
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_ROOT="${{ runner.temp }}/llvm" \
+            -DZLIB_LIB=/usr/lib/x86_64-linux-gnu/libz.so \
+            -DZSTD_LIB=/usr/lib/x86_64-linux-gnu/libzstd.so \
+            -DZSTD_INCLUDE=/usr/include
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Show version
+        run: ./build/algocopy --version
+
+      - name: Stage extension with native CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < version.txt)"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          stage="$RUNNER_TEMP/vsix-ext"
+          rm -rf "$stage"; mkdir -p "$stage/bin"
+          # 扩展本体
+          cp -r extensions/vscode/. "$stage"/
+          rm -rf "$stage/test"
+          # 原生 CLI + 内建头（CLI 要求 clang-resource 与自身同目录）
+          cp build/algocopy "$stage/bin/algocopy"
+          cp -r build/clang-resource "$stage/bin/clang-resource"
+          # 许可证与第三方归属
+          cp LICENSE "$stage/LICENSE"
+          cp THIRD-PARTY-NOTICES.txt "$stage/"
+          if [ -d third_party/licenses ]; then
+            mkdir -p "$stage/third_party/licenses"
+            cp -r third_party/licenses/. "$stage/third_party/licenses/"
+          fi
+          chmod +x "$stage/bin/algocopy"
+          ls -la "$stage/bin"
+
+      - name: Package linux-x64 VSIX
+        id: pkg
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/vsix-ext"
+          out="$RUNNER_TEMP/algocopy-${VERSION}-linux-x64.vsix"
+          cd "$stage"
+          npx --yes @vscode/vsce@latest package --target linux-x64 --no-dependencies --out "$out"
+          echo "vsix=$out" >> "$GITHUB_OUTPUT"
+          ls -la "$out"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: algocopy-linux-x64-vsix
+          path: ${{ steps.pkg.outputs.vsix }}
+          if-no-files-found: error
+
+      - name: Attach to release (optional)
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "${{ inputs.release_tag }}" "${{ steps.pkg.outputs.vsix }}" --clobber --repo "$GITHUB_REPOSITORY"
+          echo "已附加到 Release ${{ inputs.release_tag }}"
