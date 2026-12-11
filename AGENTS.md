@@ -1,6 +1,6 @@
 # AlgoCopy 项目交接
 
-AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展开为可提交到 OJ 的单文件。当前版本为 0.1.0，包含原生 CLI 和调用同一 CLI 的 VS Code 插件。需求与验收标准见 [prompt.md](prompt.md)，用户用法见 [README.md](README.md)，裁剪规则见 [FEATURES.md](FEATURES.md)。
+AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展开为可提交到 OJ 的单文件。当前版本为 0.1.2，包含原生 CLI 和调用同一 CLI 的 VS Code 插件；已发布到 VS Code Marketplace（publisher `reed`）。需求与验收标准见 [prompt.md](prompt.md)，用户用法见 [README.md](README.md)，裁剪规则见 [FEATURES.md](FEATURES.md)。
 
 ## 架构与入口
 
@@ -46,6 +46,28 @@ AlgoCopy 面向算法竞赛，将依赖本地头文件的多文件 C++ 题解展
 - 版本号只维护在仓库根 `version.txt`：CMake、`scripts/package.ps1`、`scripts/package-vsix.ps1` 与两个安装脚本都读它，打包前 `scripts/check-version.ps1` 会校验 `version.txt` 与 `extensions/vscode/package.json` 一致，不一致直接失败。改版本时同时改这两处。
 - `pwsh -File scripts/package-vsix.ps1` 生成内嵌 CLI 和资源头的 VSIX，`pwsh -File scripts/package.ps1` 生成 Windows ZIP。用 `code --install-extension .\dist\algocopy-<版本>.vsix --force` 安装，再在 VS Code 重载窗口。
 - `.github/workflows/build.yml` 在 `windows-latest` 上做全流程验证：装 MSVC 环境、按需缓存并解包 LLVM 23.1.5 到 `C:/llvm`、跑 `scripts/build-deps.ps1` 编 zlib/zstd、配置并构建、用 MSYS2 UCRT64 的 g++ 跑回归与插件冒烟/激活测试、跑纯文本单测，失败时上传 `tests/out`。另有两个 Linux job：`linux` 用官方 LLVM 23.1.5 Linux 预编译包（`LLVM-23.1.5-Linux-X64.tar.xz`）+ 系统 zlib/zstd 做完整 configure/build 并跑 ctest 与三阶段回归；`linux-unit` 用系统 g++ 快速跑纯文本单测。`third_party/` 下的 `.lib` 仅 Windows 需要，Linux 经 `-DZLIB_LIB/-DZSTD_LIB/-DZSTD_INCLUDE` 用系统库替代。CI 主力仍是 Windows（唯一本地实测平台），Linux job 用于覆盖跨平台构建。
+
+## 发布到 VS Code Marketplace（重要，AI 必读）
+
+发布者固定为 `reed`（Marketplace 上 `algocopy`、`ame-code` 都不是有效 publisher）。`extensions/vscode/package.json` 的 `publisher` 必须是 `reed`。完整细节见 [`docs/PUBLISHING.md`](docs/PUBLISHING.md)。标准流程：
+
+1. 升版本：同时改 `version.txt` 与 `extensions/vscode/package.json` 的 `version`（`scripts/check-version.ps1` 会校验）。**不能复用商店已存在的版本号**（0.1.0/0.1.1/0.1.2 已存在，新版本至少 0.1.3）。
+2. 构建 + 打包（Windows）：`scripts\build.bat` → `pwsh -File scripts\package-vsix.ps1`（出 `dist\algocopy-<v>.vsix`，内含 `bin/algocopy.exe` 与 `clang-resource`）→ `pwsh -File scripts\package.ps1`（出 `dist\algocopy-<v>-win64.zip`）。
+3. 建 GitHub Release：tag 用 `v<版本>`，**必须同时上传 `algocopy-<v>.vsix` 和 `algocopy-<v>-win64.zip`**。
+4. 发布 Release 会自动触发两个工作流（无需手动）：
+   - `publish-marketplace`（Trusted Publishing / OIDC）：按平台发布 **`win32-x64`**（从 Release 的 `algocopy-<v>.vsix` 解出 `extension/`，重新打成 win32-x64）+ **`linux-x64`**（CI 从源码构建原生 CLI），不再发通用包；VS Code 客户端按平台自动选择。
+   - `package-linux-vsix`：构建 `linux-x64` 并附加 `algocopy-<v>-linux-x64.vsix` 到该 Release。
+   也可 `workflow_dispatch` 手动重跑（`publish-marketplace` 填 `version`；`package-linux-vsix` 填 `release_tag`）。
+
+**最容易踩的坑：**
+
+- `publisher` 写成 `algocopy`：商城无此 publisher，发布失败——必须 `reed`。
+- 复用已有版本号：发布失败——必须升版本，且 `version.txt` 与 `package.json` 两处一致。
+- **手工 vsix 的 `extension.vsixmanifest` 必须包含 `<GalleryFlags>Public</GalleryFlags>`**（`scripts/package-vsix.ps1` 已写入）。`vsce publish --packagePath` 会原样上传，服务器按该字段判定公开状态；缺了即使 vsce 打印 `Published`，扩展仍是“未公开”（匿名 `latest/vspackage` 返回 **403**、`vsce show` 查不到）。不要误以为 GalleryFlags 无效、也不要去找所谓“公开开关”——它就是这个标记。
+- Release 缺少 `algocopy-<v>.vsix`：`publish-marketplace` 的 win32-x64 重打包会失败；缺少 zip 则影响 Windows 分发。
+- Trusted Publishing 已配好（publisher `reed` 下，workflow `publish-marketplace.yml`，Environment 留空）。Azure DevOps 全局 PAT 已于 2026-12-01 退役，别再依赖 PAT；OIDC 由工作流的 `permissions: id-token: write` 提供。
+
+**发布后验证：** `npx @vscode/vsce@latest show reed.algocopy` 能看到新版本；匿名 `curl -I https://marketplace.visualstudio.com/_apis/public/gallery/publishers/reed/vsextensions/algocopy/latest/vspackage` 返回 **200**；item 页 200；查询 flags 含 `public`。
 
 ## 已知边界
 
