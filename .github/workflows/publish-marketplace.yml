@@ -38,7 +38,11 @@ jobs:
         id: ver
         shell: bash
         run: |
-          V="${{ inputs.version }}"
+          if [ "${{ github.event_name }}" = "release" ]; then
+            V="${{ github.event.release.tag_name }}"
+          else
+            V="${{ inputs.version }}"
+          fi
           V="${V#v}"
           if [ -z "$V" ]; then echo "版本号为空" >&2; exit 1; fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
