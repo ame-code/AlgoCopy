@@ -36,10 +36,13 @@ Azure DevOps 全局 PAT 已于 2026-12-01 退役，推荐用 GitHub Actions OIDC
 2. 构建 CLI（Windows，MSVC + LLVM）：`scripts\build.bat`
 3. 打包 vsix：`pwsh -File scripts\package-vsix.ps1`，生成 `dist\algocopy-<版本>.vsix`（内含 `bin/algocopy.exe`、`bin/clang-resource/`、许可证与归属材料）。
 4. 建 GitHub Release：tag 用 `v<版本>`，上传 `dist\algocopy-<版本>.vsix` 与 `dist\algocopy-<版本>-win64.zip`。
-5. 发布到 Marketplace（三选一）：
-   - **A. CI（推荐）**：GitHub Actions 手动运行 `publish-marketplace`，`version` 填 `<版本>`（不带 v）。工作流会下载该 Release 的 vsix 并用 OIDC 发布。
-   - **B. 本地 vsce**：`npx @vscode/vsce@latest publish --packagePath .\dist\algocopy-<版本>.vsix`，按提示完成登录（Entra/凭据）。
-   - **C. 管理页手动**：manage -> `reed` -> AlgoCopy -> 上传新的 `.vsix`。
+5. 发布到 Marketplace：发布 GitHub Release 后会自动触发 `publish-marketplace`，它按平台发布**两个专用包**：
+   - `win32-x64`：从 Release 里的 `algocopy-<版本>.vsix` 解出 `extension/`，重新打成 `TargetPlatform=win32-x64`；
+   - `linux-x64`：在 CI 上从源码构建原生 CLI，打成 `TargetPlatform=linux-x64`。
+
+   VS Code 客户端会按自己的平台自动选择对应包（Windows→win32-x64，Linux→linux-x64）。
+   - 也可手动触发 `publish-marketplace`（`version` 填 `<版本>`，不带 v）重发。
+   - 本地/管理页兜底：`npx @vscode/vsce@latest publish --packagePath <某个 .vsix>`，或 manage -> `reed` -> AlgoCopy 上传。
 
 ## 验证发布成功
 
@@ -52,3 +55,9 @@ Azure DevOps 全局 PAT 已于 2026-12-01 退役，推荐用 GitHub Actions OIDC
 
 - 只想让人能装、不想上架商城也可以：GitHub Release 的 `.vsix` 已是公开可下载，用户用 VS Code 的 **Install from VSIX...** 即可，这不属于"没公开"。
 - 若要在管理页确认下架原因，看 AlgoCopy 的 **Availability** 状态与是否收到 Microsoft 的下架通知邮件。
+
+## 平台专用包说明
+
+- 商店按平台下发：发布的是 `win32-x64` 与 `linux-x64` 两个平台包，不再发"通用包"。
+- Windows x64 / Linux x64 用户会拿到对应平台包；其它平台（如 macOS、win32-arm64）没有匹配的 target，会回退到更早的通用版本（若有）。
+- Linux 用户也可直接从 GitHub Release 下载 `algocopy-<版本>-linux-x64.vsix` 手动安装（见 [`docs/LINUX.md`](LINUX.md)）。

@@ -1,28 +1,20 @@
-# 通过 VS Code Marketplace 的 Trusted Publishing（GitHub Actions OIDC）发布扩展，
-# 不在仓库或 CI 里保存长期 PAT（Azure DevOps 全局 PAT 已于 2026-12-01 退役）。
+# 发布扩展到 VS Code Marketplace（Trusted Publishing / GitHub OIDC）。
 #
-# 一次性前置配置（在 https://marketplace.visualstudio.com/manage 的发布者 reed 下）：
-#   Trusted Publishing -> Create，填写：
-#     Repository owner: ame-code
-#     Repository:       AlgoCopy
-#     Workflow:         publish-marketplace.yml
-#     Environment:      （留空）
-# 之后：发布 GitHub Release（tag v<version>）会自动触发本工作流；也可在 Actions 里手动运行（workflow_dispatch），
-# 或改用本地 `vsce publish`（见 docs/PUBLISHING.md）。
-#
-# 说明：本工作流不重新编译 CLI，而是直接取对应 GitHub Release（tag v<version>）里的
-#       algocopy-<version>.vsix（其中已内嵌 bin/algocopy.exe 与 clang-resource）。
+# 按平台发布两个“平台专用包”，VS Code 客户端会按自己的平台自动选择：
+#   - win32-x64：从 Release 里已上传的 Windows 通用 vsix（algocopy-<v>.vsix）解出 extension/，
+#                重新打成 TargetPlatform=win32-x64 的平台包（CI 在 ubuntu 上即可完成，无需 Windows）。
+#   - linux-x64：在 ubuntu 上从源码构建原生 CLI，打包为 TargetPlatform=linux-x64。
+# 触发：发布 Release（published）时自动；也可手动 workflow_dispatch 指定 version。
+# 注意：本工作流只做发布；构建/附件的单独任务见 package-linux-vsix.yml。
 name: publish-marketplace
 
 on:
-  # 发布 Release 时自动触发：tag 必须是 v<version>，且该 Release 附带 algocopy-<version>.vsix。
   release:
     types: [published]
-  # 也可手动触发（用于重试或跳过 Release 事件的情况）。
   workflow_dispatch:
     inputs:
       version:
-        description: "要发布的版本号（需与 Release tag v<version> 及其中的 algocopy-<version>.vsix 一致；必须大于商城已存在版本，例如 0.1.1）"
+        description: "要发布的版本号（与 Release tag v<version> 一致；必须大于商城已存在版本，例如 0.1.3）"
         required: true
         type: string
 
@@ -30,11 +22,24 @@ permissions:
   contents: read
   id-token: write
 
+env:
+  LLVM_VERSION: 23.1.5
+  LLVM_ASSET: LLVM-23.1.5-Linux-X64.tar.xz
+
 jobs:
   publish:
+    name: publish ${{ matrix.target }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      # 两个平台包串行发布，避免同一版本的不同 target 并发创建冲突。
+      max-parallel: 1
+      matrix:
+        target: [win32-x64, linux-x64]
     steps:
-      - name: 解析版本
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
         id: ver
         shell: bash
         run: |
@@ -46,24 +51,95 @@ jobs:
           V="${V#v}"
           if [ -z "$V" ]; then echo "版本号为空" >&2; exit 1; fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "将发布版本: $V"
+          echo "发布版本: $V，目标平台: ${{ matrix.target }}"
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: 下载 Release 中的 vsix
+      # ---------------- win32-x64 ----------------
+      - name: Install unzip
+        if: matrix.target == 'win32-x64'
+        run: sudo apt-get update && sudo apt-get install -y unzip
+
+      - name: Package win32-x64 (from release windows vsix)
+        if: matrix.target == 'win32-x64'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
+          set -euo pipefail
           V="${{ steps.ver.outputs.version }}"
-          gh release download "v$V" --repo "$GITHUB_REPOSITORY" -p "algocopy-$V.vsix" -D . --clobber
-          ls -l "algocopy-$V.vsix"
+          gh release download "v$V" --repo "$GITHUB_REPOSITORY" -p "algocopy-$V.vsix" -D dl --clobber
+          ls -la dl
+          mkdir -p stage
+          unzip -q "dl/algocopy-$V.vsix" 'extension/*' -d stage
+          cd stage/extension
+          npx --yes @vscode/vsce@latest package --target win32-x64 --no-dependencies --out "$RUNNER_TEMP/algocopy-$V-win32-x64.vsix"
+          echo "VSIX=$RUNNER_TEMP/algocopy-$V-win32-x64.vsix" >> "$GITHUB_ENV"
 
-      - name: 用 Trusted Publishing 发布到 VS Code Marketplace
+      # ---------------- linux-x64 ----------------
+      - name: Install build deps
+        if: matrix.target == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build zlib1g-dev libzstd-dev curl xz-utils
+
+      - name: Cache LLVM
+        if: matrix.target == 'linux-x64'
+        id: llvm-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/llvm
+          key: llvm-${{ env.LLVM_VERSION }}-linux-x64
+
+      - name: Download LLVM
+        if: matrix.target == 'linux-x64' && steps.llvm-cache.outputs.cache-hit != 'true'
+        run: |
+          url="https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/${LLVM_ASSET}"
+          curl -fL --retry 3 -o "${{ runner.temp }}/llvm.tar.xz" "$url"
+          mkdir -p "${{ runner.temp }}/llvm"
+          tar -xf "${{ runner.temp }}/llvm.tar.xz" -C "${{ runner.temp }}/llvm" --strip-components=1
+          rm -f "${{ runner.temp }}/llvm.tar.xz"
+
+      - name: Configure
+        if: matrix.target == 'linux-x64'
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_ROOT="${{ runner.temp }}/llvm" \
+            -DZLIB_LIB=/usr/lib/x86_64-linux-gnu/libz.so \
+            -DZSTD_LIB=/usr/lib/x86_64-linux-gnu/libzstd.so \
+            -DZSTD_INCLUDE=/usr/include
+
+      - name: Build
+        if: matrix.target == 'linux-x64'
+        run: cmake --build build
+
+      - name: Package linux-x64
+        if: matrix.target == 'linux-x64'
         shell: bash
         run: |
+          set -euo pipefail
           V="${{ steps.ver.outputs.version }}"
-          npx --yes @vscode/vsce@latest publish --oidc --packagePath "./algocopy-$V.vsix"
-          echo "已提交发布 algocopy $V"
+          stage="$RUNNER_TEMP/vsix-ext"; rm -rf "$stage"; mkdir -p "$stage/bin"
+          cp -r extensions/vscode/. "$stage"/; rm -rf "$stage/test"
+          cp build/algocopy "$stage/bin/algocopy"
+          cp -r build/clang-resource "$stage/bin/clang-resource"
+          cp THIRD-PARTY-NOTICES.txt "$stage/"
+          if [ -d third_party/licenses ]; then
+            mkdir -p "$stage/third_party/licenses"
+            cp -r third_party/licenses/. "$stage/third_party/licenses/"
+          fi
+          chmod +x "$stage/bin/algocopy"
+          cd "$stage"
+          npx --yes @vscode/vsce@latest package --target linux-x64 --no-dependencies --out "$RUNNER_TEMP/algocopy-$V-linux-x64.vsix"
+          echo "VSIX=$RUNNER_TEMP/algocopy-$V-linux-x64.vsix" >> "$GITHUB_ENV"
+
+      - name: Publish ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "publishing $VSIX (${{ matrix.target }})"
+          ls -la "$VSIX"
+          npx --yes @vscode/vsce@latest publish --oidc --packagePath "$VSIX"
+          echo "已发布 algocopy ${{ matrix.target }}"
