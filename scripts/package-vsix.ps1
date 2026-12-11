@@ -20,6 +20,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $stage "extension\lib") | O
 Copy-Item (Join-Path $ext "package.json") (Join-Path $stage "extension")
 Copy-Item (Join-Path $ext "extension.js") (Join-Path $stage "extension")
 Copy-Item (Join-Path $ext "README.md") (Join-Path $stage "extension")
+Copy-Item (Join-Path $ext "icon.png") (Join-Path $stage "extension")
 Copy-Item (Join-Path $ext "lib\expand.js") (Join-Path $stage "extension\lib")
 
 # 许可证与归属材料：项目 MIT 许可 + 第三方组件许可正文。
@@ -59,6 +60,7 @@ $contentTypes = @'
   <Default Extension=".json" ContentType="application/json"/>
   <Default Extension=".js" ContentType="application/javascript"/>
   <Default Extension=".md" ContentType="text/markdown"/>
+  <Default Extension=".png" ContentType="image/png"/>
   <Default Extension=".txt" ContentType="text/plain"/>
   <Default Extension=".vsixmanifest" ContentType="text/xml"/>
 </Types>
@@ -68,10 +70,11 @@ $manifest = @"
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
-    <Identity Language="en-US" Id="algocopy" Version="$Version" Publisher="algocopy" />
+    <Identity Language="en-US" Id="algocopy" Version="$Version" Publisher="reed" />
     <DisplayName>AlgoCopy</DisplayName>
     <Description xml:space="preserve">Expand local headers into a single submit-ready C++ file.</Description>
     <Tags>cpp,competitive-programming</Tags>
+    <Icon>extension/icon.png</Icon>
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="^1.85.0" />
     </Properties>
@@ -82,6 +85,7 @@ $manifest = @"
   <Dependencies />
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/icon.png" Addressable="true" />
   </Assets>
 </PackageManifest>
 "@

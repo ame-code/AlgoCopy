@@ -2,13 +2,26 @@
   "name": "algocopy",
   "displayName": "AlgoCopy",
   "description": "展开本地头文件，把多文件 C++ 题解合并成可提交到 OJ 的单文件代码",
-  "version": "0.1.0",
-  "publisher": "algocopy",
+  "version": "0.1.1",
+  "publisher": "reed",
+  "icon": "icon.png",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/ame-code/AlgoCopy.git"
   },
+  "homepage": "https://github.com/ame-code/AlgoCopy#readme",
+  "bugs": {
+    "url": "https://github.com/ame-code/AlgoCopy/issues"
+  },
+  "keywords": [
+    "cpp",
+    "c++",
+    "competitive-programming",
+    "header",
+    "single-file",
+    "oj"
+  ],
   "engines": {
     "vscode": "^1.85.0"
   },

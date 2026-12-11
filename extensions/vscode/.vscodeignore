@@ -1,0 +1,4 @@
+# vsce 打包时排除的文件（仅影响 Marketplace/vsce 打包，不影响 package-vsix.ps1 的 GitHub 分发包）
+test/**
+**/*.map
+**/.gitkeep

@@ -1,0 +1,65 @@
+# 通过 VS Code Marketplace 的 Trusted Publishing（GitHub Actions OIDC）发布扩展，
+# 不在仓库或 CI 里保存长期 PAT（Azure DevOps 全局 PAT 已于 2026-12-01 退役）。
+#
+# 一次性前置配置（在 https://marketplace.visualstudio.com/manage 的发布者 reed 下）：
+#   Trusted Publishing -> Create，填写：
+#     Repository owner: ame-code
+#     Repository:       AlgoCopy
+#     Workflow:         publish-marketplace.yml
+#     Environment:      （留空）
+# 之后：发布 GitHub Release（tag v<version>）会自动触发本工作流；也可在 Actions 里手动运行（workflow_dispatch），
+# 或改用本地 `vsce publish`（见 docs/PUBLISHING.md）。
+#
+# 说明：本工作流不重新编译 CLI，而是直接取对应 GitHub Release（tag v<version>）里的
+#       algocopy-<version>.vsix（其中已内嵌 bin/algocopy.exe 与 clang-resource）。
+name: publish-marketplace
+
+on:
+  # 发布 Release 时自动触发：tag 必须是 v<version>，且该 Release 附带 algocopy-<version>.vsix。
+  release:
+    types: [published]
+  # 也可手动触发（用于重试或跳过 Release 事件的情况）。
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "要发布的版本号（需与 Release tag v<version> 及其中的 algocopy-<version>.vsix 一致；必须大于商城已存在版本，例如 0.1.1）"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 解析版本
+        id: ver
+        shell: bash
+        run: |
+          V="${{ inputs.version }}"
+          V="${V#v}"
+          if [ -z "$V" ]; then echo "版本号为空" >&2; exit 1; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "将发布版本: $V"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 下载 Release 中的 vsix
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          gh release download "v$V" --repo "$GITHUB_REPOSITORY" -p "algocopy-$V.vsix" -D . --clobber
+          ls -l "algocopy-$V.vsix"
+
+      - name: 用 Trusted Publishing 发布到 VS Code Marketplace
+        shell: bash
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          npx --yes @vscode/vsce@latest publish --oidc --packagePath "./algocopy-$V.vsix"
+          echo "已提交发布 algocopy $V"
